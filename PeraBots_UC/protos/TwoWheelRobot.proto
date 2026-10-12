@@ -71,6 +71,25 @@ PROTO TwoWheelRobot [
         0.5 500 0
       ]
     }
+    # diagonals, 45 deg off the front corners
+    DistanceSensor {
+      translation 0.041 0.02 0.035
+      rotation 0 0 1 0.7854
+      name "ds_front_left"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    DistanceSensor {
+      translation 0.041 -0.02 0.035
+      rotation 0 0 1 -0.7854
+      name "ds_front_right"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
     # IMU: imu.getRollPitchYaw() -> rad, gyro.getValues() -> angular rate rad/s
     InertialUnit {
       translation 0 0 0.04

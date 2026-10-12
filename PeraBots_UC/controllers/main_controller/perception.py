@@ -30,5 +30,6 @@ def walls(readings):
     """Return (wall_front, wall_left, wall_right) booleans from the distance sensors."""
     # ---------------------------------------------------------------
     # TODO: YOUR WALL DETECTION THRESHOLDS HERE (readings are mm, DS_MAX = no wall)
+    # front_left/front_right diagonals help catch off-centre obstacles and openings
     # ---------------------------------------------------------------
     return False, False, False

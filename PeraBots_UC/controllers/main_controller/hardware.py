@@ -15,6 +15,8 @@ class Readings:
     front: float            # mm, 0-500 (500 = nothing within 0.5 m)
     left: float             # mm
     right: float            # mm
+    front_left: float       # mm, 45 deg diagonal
+    front_right: float      # mm, 45 deg diagonal
     floor_rgb: tuple        # (r, g, b) 0-255, average of the downward colour sensor
     roll: float             # rad, from the InertialUnit
     pitch: float            # rad
@@ -42,6 +44,8 @@ class Hardware:
         self.ds_front = get('ds_front')
         self.ds_left = get('ds_left')
         self.ds_right = get('ds_right')
+        self.ds_front_left = get('ds_front_left')
+        self.ds_front_right = get('ds_front_right')
         self.imu = get('imu')
         self.gyro = get('gyro')
         self.left_enc = get('left_wheel_sensor')
@@ -49,6 +53,7 @@ class Hardware:
         self.camera = get('camera')
         self.color_sensor = get('color_sensor')
         for d in (self.ds_front, self.ds_left, self.ds_right,
+                  self.ds_front_left, self.ds_front_right,
                   self.imu, self.gyro, self.left_enc, self.right_enc,
                   self.camera, self.color_sensor):
             d.enable(TIME_STEP)
@@ -69,6 +74,8 @@ class Hardware:
             front=self.ds_front.getValue(),
             left=self.ds_left.getValue(),
             right=self.ds_right.getValue(),
+            front_left=self.ds_front_left.getValue(),
+            front_right=self.ds_front_right.getValue(),
             floor_rgb=rgb,
             roll=roll, pitch=pitch, yaw=yaw,
             gyro=tuple(self.gyro.getValues()),

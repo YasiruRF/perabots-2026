@@ -11,4 +11,4 @@ AXLE_LENGTH = 0.064     # m, distance between the two wheels
 CELL_SIZE = 0.25        # m, wall centreline to wall centreline
 
 # Sensor ranges (see lookupTable values in TwoWheelRobot.proto)
-DS_MAX = 500            # ds_front/left/right read 0-500 mm, 500 = nothing in range
+DS_MAX = 500            # all ds_* sensors read 0-500 mm, 500 = nothing in range
