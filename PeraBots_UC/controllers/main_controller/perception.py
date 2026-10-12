@@ -6,7 +6,7 @@ Measured floor_rgb values (colour sensor, average of 4x4 pixels):
     red transition tile (90, 2, 2)
 """
 
-from config import IR_WHITE, DS_MAX
+from config import DS_MAX
 
 
 def floor_color(rgb):
@@ -19,9 +19,9 @@ def floor_color(rgb):
 
 
 def on_white_floor(readings):
-    """True while the IR sensors see the bright Section 1 floor."""
+    """True while the colour sensor sees the bright Section 1 floor."""
     # ---------------------------------------------------------------
-    # TODO: YOUR IR FLOOR LOGIC HERE (ir_left / ir_right vs IR_WHITE)
+    # TODO: YOUR FLOOR LOGIC HERE (e.g. brightness of readings.floor_rgb)
     # ---------------------------------------------------------------
     return True
 

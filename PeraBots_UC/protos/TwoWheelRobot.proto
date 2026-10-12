@@ -80,29 +80,6 @@ PROTO TwoWheelRobot [
       translation 0 0 0.04
       name "gyro"
     }
-    # Downward IR floor sensors at the front: white floor ~600, black ~0.
-    # Webots IR only sees the RED channel, so blue/green tiles also read ~0:
-    # use color_sensor below to tell tile colours apart.
-    DistanceSensor {
-      translation 0.035 0.018 0.024
-      rotation 0 1 0 1.5708
-      name "ir_left"
-      type "infra-red"
-      lookupTable [
-        0 1000 0
-        0.1 0 0
-      ]
-    }
-    DistanceSensor {
-      translation 0.035 -0.018 0.024
-      rotation 0 1 0 1.5708
-      name "ir_right"
-      type "infra-red"
-      lookupTable [
-        0 1000 0
-        0.1 0 0
-      ]
-    }
     # Downward colour sensor: tiny camera looking at the floor in front (RGB per pixel)
     Camera {
       translation 0.035 0 0.024

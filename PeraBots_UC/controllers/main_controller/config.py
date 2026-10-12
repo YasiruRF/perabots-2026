@@ -12,5 +12,3 @@ CELL_SIZE = 0.25        # m, wall centreline to wall centreline
 
 # Sensor ranges (see lookupTable values in TwoWheelRobot.proto)
 DS_MAX = 500            # ds_front/left/right read 0-500 mm, 500 = nothing in range
-IR_WHITE = 600          # ir_left/right over the white Section 1 floor
-IR_DARK = 0             # ir_left/right over black floor AND blue/green tiles
