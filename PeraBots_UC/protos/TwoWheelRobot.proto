@@ -12,7 +12,107 @@ PROTO TwoWheelRobot [
   field SFString   controller     "<none>"
   field MFString   controllerArgs []
   field SFColor    bodyColor      0.15 0.15 0.6
-  field MFNode     extensionSlot  []
+  # Team sensors (rulebook 4.4: added through the extension point)
+  field MFNode     extensionSlot  [
+    # Camera: looks forward along +X (R2022+ convention: +X forward, +Z up)
+    Camera {
+      translation 0.042 0 0.05
+      # R2022+ cameras look along +X with +Z up, same as the robot: no rotation
+      rotation 0 0 1 0
+      children [
+        Transform {
+          translation -0.004 0 0
+          children [
+            Shape {
+              appearance PBRAppearance {
+                baseColor 0.8 0.1 0.1
+                roughness 1
+                metalness 0
+              }
+              geometry Box {
+                size 0.01 0.01 0.006
+              }
+            }
+          ]
+        }
+      ]
+      name "camera"
+      width 100
+      height 100
+      fieldOfView 1.047
+    }
+    # Wall/obstacle distance sensors: getValue() = mm, 0-500 (500 = nothing within 0.5 m)
+    DistanceSensor {
+      translation 0.041 0 0.035
+      rotation 0 0 1 0
+      name "ds_front"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    # left side, ahead of the wheel
+    DistanceSensor {
+      translation 0.03 0.026 0.045
+      rotation 0 0 1 1.5708
+      name "ds_left"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    # right side, ahead of the wheel
+    DistanceSensor {
+      translation 0.03 -0.026 0.045
+      rotation 0 0 1 -1.5708
+      name "ds_right"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    # IMU: imu.getRollPitchYaw() -> rad, gyro.getValues() -> angular rate rad/s
+    InertialUnit {
+      translation 0 0 0.04
+      name "imu"
+    }
+    Gyro {
+      translation 0 0 0.04
+      name "gyro"
+    }
+    # Downward IR floor sensors at the front: white floor ~600, black ~0.
+    # Webots IR only sees the RED channel, so blue/green tiles also read ~0:
+    # use color_sensor below to tell tile colours apart.
+    DistanceSensor {
+      translation 0.035 0.018 0.024
+      rotation 0 1 0 1.5708
+      name "ir_left"
+      type "infra-red"
+      lookupTable [
+        0 1000 0
+        0.1 0 0
+      ]
+    }
+    DistanceSensor {
+      translation 0.035 -0.018 0.024
+      rotation 0 1 0 1.5708
+      name "ir_right"
+      type "infra-red"
+      lookupTable [
+        0 1000 0
+        0.1 0 0
+      ]
+    }
+    # Downward colour sensor: tiny camera looking at the floor in front (RGB per pixel)
+    Camera {
+      translation 0.035 0 0.024
+      rotation 0 1 0 1.5708
+      name "color_sensor"
+      width 4
+      height 4
+      fieldOfView 1
+    }
+  ]
 ] {
   Robot {
     translation IS translation
@@ -165,32 +265,6 @@ PROTO TwoWheelRobot [
           0 0 1
         ]
       }
-      Camera {
-        translation 0.042 0 0.05
-        # R2022+ cameras look along +X with +Z up, same as the robot: no rotation
-        rotation 0 0 1 0
-        children [
-          Transform {
-            translation -0.004 0 0
-            children [
-              Shape {
-                appearance PBRAppearance {
-                  baseColor 0.8 0.1 0.1
-                  roughness 1
-                  metalness 0
-                }
-                geometry Box {
-                  size 0.01 0.01 0.006
-                }
-              }
-            ]
-          }
-        ]
-        name "camera"
-        width 100
-        height 100
-        fieldOfView 1.047
-      }
       LED {
         translation 0.02 -0.012 0.06
         children [
@@ -212,42 +286,8 @@ PROTO TwoWheelRobot [
         ]
       }
 
-      # --- Team sensors: distance sensors front / left / right ---
-      # front, just ahead of the chassis nose
-      DistanceSensor {
-        translation 0.041 0 0.035
-        rotation 0 0 1 0
-        name "ds_front"
-        # getValue() returns distance in mm, 0-500 (500 = nothing within 0.5 m)
-        lookupTable [
-          0 0 0
-          0.5 500 0
-        ]
-      }
-      # left side, ahead of the wheel
-      DistanceSensor {
-        translation 0.03 0.026 0.045
-        rotation 0 0 1 1.5708
-        name "ds_left"
-        # getValue() returns distance in mm, 0-500 (500 = nothing within 0.5 m)
-        lookupTable [
-          0 0 0
-          0.5 500 0
-        ]
-      }
-      # right side, ahead of the wheel
-      DistanceSensor {
-        translation 0.03 -0.026 0.045
-        rotation 0 0 1 -1.5708
-        name "ds_right"
-        # getValue() returns distance in mm, 0-500 (500 = nothing within 0.5 m)
-        lookupTable [
-          0 0 0
-          0.5 500 0
-        ]
-      }
 
-      # --- Open slot: teams add their own sensors/parts here ---
+      # --- Extension point: team sensors live in the extensionSlot field above ---
       Group {
         children IS extensionSlot
       }

@@ -1,96 +1,43 @@
 """
-main_controller.py
+main_controller.py - entry point (name is fixed by the rulebook, do not rename).
 
-The simplest possible starter controller for TwoWheelRobot.
-It does NOT try to avoid walls - it just drives around randomly and will
-bump into whatever is in its way. Both LEDs are also switched on so you
-can visually confirm they work. This is meant purely as a placeholder /
-example for teams to build on and edit themselves.
+Files in this folder (rulebook 4.5: all helpers must stay in controllers/main_controller/):
+  config.py          constants and tuning values
+  hardware.py        device setup, Hardware.read() -> Readings, drive(), show_majority()
+  perception.py      sensor readings -> floor colour, walls, white floor   [your code]
+  obstacle_course.py Section 1 obstacle navigation                         [your code]
+  maze.py            Section 2 maze exploration + majority colour          [your code]
 
-File placement:
-  controllers/main_controller/main_controller.py
-(folder name and file name must match exactly)
+Flow: SECTION1 -> SECTION2 -> DONE (LED on, stopped).
 """
 
-from controller import Robot, Camera
-import random
+from hardware import Hardware
+from obstacle_course import ObstacleCourse
+from maze import Maze
 
-TIME_STEP = 64
-MAX_SPEED = 6.0
+hw = Hardware()
+section1 = ObstacleCourse()
+section2 = Maze()
+state = 'SECTION1'
+# TODO: evaluators may drop the robot directly at the Section 2 entrance
+# (rulebook 4.6) - decide here how to detect that and start in 'SECTION2'.
 
-robot = Robot()
+while hw.step():
+    r = hw.read()
 
-left_motor = robot.getDevice('left_wheel_motor')
-right_motor = robot.getDevice('right_wheel_motor')
-left_motor.setPosition(float('inf'))
-right_motor.setPosition(float('inf'))
-left_motor.setVelocity(0.0)
-right_motor.setVelocity(0.0)
+    if state == 'SECTION1':
+        left, right, finished = section1.step(r)
+        hw.drive(left, right)
+        if finished:
+            state = 'SECTION2'
 
-# --- LED test: turn both on and leave them on the whole time ---
-led_blue = robot.getDevice('led_blue')
-led_green = robot.getDevice('led_green')
-led_blue.set(1)
-led_green.set(1)
+    elif state == 'SECTION2':
+        left, right, finished = section2.step(r)
+        hw.drive(left, right)
+        if finished:
+            hw.stop()
+            hw.show_majority(section2.majority_color())  # must happen within 3 s of arriving
+            state = 'DONE'
 
-camera = robot.getDevice('camera')
-camera.enable(TIME_STEP)
-cam_width = camera.getWidth()
-cam_height = camera.getHeight()
-
-# distance sensors (defined in TwoWheelRobot.proto): value = distance in mm,
-# 0-500, where 500 means nothing within 0.5 m
-ds_front = robot.getDevice('ds_front')
-ds_left = robot.getDevice('ds_left')
-ds_right = robot.getDevice('ds_right')
-for ds in (ds_front, ds_left, ds_right):
-    ds.enable(TIME_STEP)
-
-# how many simulation steps to keep doing the current action before
-# picking a new random one
-steps_left = 0
-left_speed = MAX_SPEED
-right_speed = MAX_SPEED
-
-while robot.step(TIME_STEP) != -1:
-
-    image = camera.getImage()
-
-    if image:
-        cx = int(cam_width / 2)
-        cy = int(cam_height / 2)
-
-        # Reads grayscale brightness (0-255) of the center pixel
-        gray_center = Camera.imageGetGray(image, cam_width, cx, cy)
-
-    front = ds_front.getValue()
-    left = ds_left.getValue()
-    right = ds_right.getValue()
-
-    # ------------------------------------------------------------------
-    # TODO: ADD YOUR CONTROL ALGORITHM HERE
-    # Use front/left/right (mm) and the camera image to set left_speed and
-    # right_speed (rad/s, max MAX_SPEED). The random driving below is only a
-    # placeholder - replace it.
-    # ------------------------------------------------------------------
-
-    if steps_left <= 0:
-        # pick a new random action: mostly drive forward, sometimes turn
-        action = random.choice(['forward', 'forward', 'forward', 'turn_left', 'turn_right'])
-
-        if action == 'forward':
-            left_speed = MAX_SPEED
-            right_speed = MAX_SPEED
-            steps_left = random.randint(20, 60)   # keep going straight a while
-        elif action == 'turn_left':
-            left_speed = -MAX_SPEED * 0.5
-            right_speed = MAX_SPEED * 0.5
-            steps_left = random.randint(5, 15)
-        else:  # turn_right
-            left_speed = MAX_SPEED * 0.5
-            right_speed = -MAX_SPEED * 0.5
-            steps_left = random.randint(5, 15)
-
-    left_motor.setVelocity(left_speed)
-    right_motor.setVelocity(right_speed)
-    steps_left -= 1
+    else:  # DONE: stay stopped with the LED on
+        hw.stop()
