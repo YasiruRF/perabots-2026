@@ -26,6 +26,7 @@ from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST
 from navigator import Explorer, K_CENTRE_MAZE
 from slam import wrap
 
+USE_CAMERA = False          # True: camera range estimates for tiles/red/inspected floor; False: floor colour sensor only
 REVISIT_COST = 1.5          # extra path cost for ground already driven (prefer new paths)
 CENTRE_DIST = TILE_SIZE / 2 + COLOR_SENSOR_X   # sensor first sees the tile edge: axle must travel this far
 LOST_STEPS = 3              # steps without tile colour under the sensor before giving up centring
@@ -37,6 +38,7 @@ SIDE_VALID_MM = 300         # side readings beyond this are openings, not walls:
 RED_FLAG_RANGE = 0.5        # m, only camera red this close is accurate enough to flag
 RED_MERGE = 0.3             # m
 TILE_NEAR_DIST = 0.30       # m, a sighted tile this close is visited at once (nothing is worth detouring for)
+TILE_APPROACH_DIST = 0.30   # m, within this of a sighted tile the final run is a straight approach
 CHASE_STEPS = 300           # steps chasing one sighted tile before it is dropped (the camera re-adds it if real)
 GIVE_UP_STEPS = 400         # steps spent chasing sighted tiles after exploring before we stop insisting
 
@@ -45,7 +47,7 @@ class Maze:
     def __init__(self):
         self.blue_tiles = 0
         self.green_tiles = 0
-        self.explorer = Explorer('section2', camera='maze', v_max=V_MAZE, revisit_cost=REVISIT_COST, inspect=True,
+        self.explorer = Explorer('section2', camera='maze' if USE_CAMERA else None, v_max=V_MAZE, revisit_cost=REVISIT_COST, inspect=True,
                                  centre_gain=K_CENTRE_MAZE)
         self._tiles = []            # [x, y, colour] of tiles marked (robot was centred on them)
         self._seen = []             # [x, y, colour] tiles sighted by the camera but not yet marked
@@ -83,7 +85,7 @@ class Maze:
         self._publish_flags()
         self.explorer.info.update(floor=color, mode=self._mode, blue=self.blue_tiles, green=self.green_tiles,
                                   seen=len(self._seen), tiles_in_view=len(self.explorer.tiles_seen),
-                                  end_flag='yes' if self._red else 'no')
+                                  end_flag=('%.2f,%.2f,n%d' % tuple(self._red)) if self._red else 'no')
         return left, right, self._mode == 'done'
 
     # ---- end cell (red marker) ---------------------------------------------
@@ -162,6 +164,12 @@ class Maze:
             self._chase, ex.target = None, None
             return
         ex.target = (self._chase[0], self._chase[1])
+        # close to the tile: drive straight on (creeping past the estimate) until the floor sensor is on it
+        ex.approach = math.hypot(ex.target[0] - s.x, ex.target[1] - s.y) < TILE_APPROACH_DIST
+        if ex.approach_failed:                              # crept the whole way without finding the colour: drop it
+            ex.approach_failed = False
+            self._seen.remove(self._chase)
+            self._chase, ex.target, ex.approach = None, None, False
 
     # ---- red end marker flag ----------------------------------------------
     def _flag_red(self, color):
