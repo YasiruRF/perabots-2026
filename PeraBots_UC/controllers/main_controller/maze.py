@@ -28,10 +28,13 @@ class Maze:
     def __init__(self):
         self.blue_tiles = self.green_tiles = 0
         self.explorer = Explorer(camera='maze', v_max=V_MAZE, revisit_cost=1.5, retry=True, max_retries=2, inspect=1,
-                                 away=-0.3, back_x=-0.10)
+                                 away=-0.3, back_x=-0.10, visit_radius=0.10)
         self._tiles = []            # [x, y, colour] counted
         self._seen = []             # [x, y, colour] spotted, not counted yet
-        self._red = None            # [x, y, n] end marker
+        self._dropped = []          # [x, y, colour] spotted but unreachable / not there: not chased again
+        self._red = None            # [x, y, n, sure] end marker; sure = the floor sensor has been on it (camera guesses can be off)
+        self._red_bad = []          # camera red guesses that turned out wrong (seen through a gap in a wall...)
+        self._end_steps = 0
         self._chase = None          # spotted tile being driven to
         self._chase_steps = self._explored_steps = 0
         self._mode = 'explore'      # explore | centre | to_end | done
@@ -59,8 +62,10 @@ class Maze:
         """Once exploring is over and the spotted tiles are counted, drive to the red end cell."""
         ex, s = self.explorer, self.explorer.slam
         if self._mode == 'to_end':
-            if ex.approach_failed:                          # crept to the marker and found no red: false sighting
-                ex.approach_failed = False
+            self._end_steps += 1
+            if ex.approach_failed or (self._end_steps > CHASE_STEPS and not self._red[3]):
+                ex.approach_failed = False             # a camera guess with no red there (or no way to it): forget it
+                self._red_bad.append(self._red)
                 self._red, self._mode, ex.target, ex.approach = None, 'explore', None, False
                 return
             ex.target = (self._red[0], self._red[1])
@@ -73,19 +78,24 @@ class Maze:
         if self._seen and self._explored_steps < GIVE_UP_STEPS:
             return                                          # a spotted tile is still to count (_pick_tile heads there)
         if self._red:
-            self._mode = 'to_end'
+            self._mode, self._end_steps = 'to_end', 0
         elif ex.inspect < 2:                                # no red seen: drive over all floor to find it
             ex.inspect, ex.retries = 2, 0
 
     def _remember_red(self, color):
         s = self.explorer.slam
-        pts = [(x, y) for x, y, d in self.explorer.red_points
-               if d <= RED_RANGE and math.hypot(x, y) > START_ZONE_CLEAR + 1.5 * vision.range_error(d)]
         if color == 'red' and self._streak >= 2 and math.hypot(s.x, s.y) > START_ZONE_CLEAR:
-            pts.append(self._sensor_point())               # the entrance tile is red too: ignore red near the start
-        for x, y in pts:
+            self._red = [*self._sensor_point(), 1, True]    # (the entrance tile is red too: ignore red near the start)
+            return
+        if self._red and self._red[3]:
+            return
+        for x, y, d in self.explorer.red_points:
+            if d > RED_RANGE or math.hypot(x, y) <= START_ZONE_CLEAR + 1.5 * vision.range_error(d):
+                continue
+            if any(math.hypot(x - b[0], y - b[1]) < RED_MERGE for b in self._red_bad):
+                continue
             if self._red is None:
-                self._red = [x, y, 1]
+                self._red = [x, y, 1, False]
             elif math.hypot(x - self._red[0], y - self._red[1]) < RED_MERGE:
                 self._red[2] += 1
                 self._red[0] += (x - self._red[0]) / self._red[2]
@@ -106,8 +116,8 @@ class Maze:
         for color, pts in groups.items():
             if len(pts) >= TILE_MIN_COLUMNS:
                 x, y = pts[len(pts) // 2]
-                if not self._counted(x, y, color) and not any(
-                        t[2] == color and math.hypot(x - t[0], y - t[1]) < 2 * TILE_MERGE_DIST for t in self._seen):
+                if not self._counted(x, y, color) and not any(t[2] == color and math.hypot(x - t[0], y - t[1]) < 2 * TILE_MERGE_DIST
+                                                              for t in self._seen + self._dropped):
                     self._seen.append([x, y, color])
         if self._mode == 'explore':
             self._pick_tile()
@@ -134,6 +144,7 @@ class Maze:
         if self._chase_steps > CHASE_STEPS or ex.approach_failed:   # unreachable, or no colour found at the spot
             ex.approach_failed = False
             self._seen.remove(self._chase)
+            self._dropped.append(self._chase)
             self._chase, ex.target, ex.approach = None, None, False
 
     # ---- rolling onto a tile ----------------------------------------------

@@ -13,9 +13,6 @@ L_MIN, L_MAX = -2.0, 4.0
 OCC_T, FREE_T = 0.5, -0.05      # above OCC_T = occupied, at/below FREE_T = free, else unknown
 HIT_MARGIN = 5                  # mm below DS_MAX still counted as a hit
 MAX_TILT = 0.15                 # rad, skip mapping while pitched/rolled
-VISIT_RADIUS = 0.05             # m around the axle marked as travelled
-VISIT_DISC = [(dx, dy) for dx in range(-3, 4) for dy in range(-3, 4)
-              if math.hypot(dx, dy) * GRID_RES <= VISIT_RADIUS]
 
 
 def wrap(a):
@@ -23,7 +20,10 @@ def wrap(a):
 
 
 class Slam:
-    def __init__(self):
+    def __init__(self, visit_radius=0.05):
+        n = int(visit_radius / GRID_RES)
+        self._visit_disc = [(dx, dy) for dx in range(-n, n + 1) for dy in range(-n, n + 1)
+                            if math.hypot(dx, dy) * GRID_RES <= visit_radius]    # ground counted as travelled around the axle
         self.x = self.y = self.theta = 0.0
         self.grid = {}
         self.cam = {}                   # camera-seen obstacle cells -> step last seen (soft hints)
@@ -66,7 +66,7 @@ class Slam:
 
     def _visit(self):
         i, j = self.cell(self.x, self.y)
-        for dx, dy in VISIT_DISC:
+        for dx, dy in self._visit_disc:
             self.visits.add((i + dx, j + dy))
 
     def _add(self, cell, delta):

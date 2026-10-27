@@ -210,7 +210,7 @@ def _trace(parent, goal, start):
 
 class Explorer:
     def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, max_retries=None, inspect=False,
-                 greedy=False, scan_at_decisions=False, away=0.0, centre_gain=K_CENTRE, back_x=None):
+                 greedy=False, scan_at_decisions=False, away=0.0, centre_gain=K_CENTRE, back_x=None, visit_radius=0.05):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
@@ -247,7 +247,7 @@ class Explorer:
         self.info = {}                # free-form key/values the owner wants shown in the viewer
         self.debug = DebugView()
         self.status = 'explore'
-        self.slam = Slam()
+        self.slam = Slam(visit_radius)
         self.goal = None
         self.path = []
         self.blacklist = []           # world (x, y) of frontiers reached or given up on
