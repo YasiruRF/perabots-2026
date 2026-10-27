@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Live SLAM viewer for the PeraBots controller (dev tool, not part of the submission).
+
+    python3 tools/slam_viewer.py [snapshot.json]        (default: ~/perabots_slam.json)
+
+Start Webots with the same path in the environment so the controller writes snapshots:
+    PERABOTS_DEBUG=$HOME/perabots_slam.json webots PeraBots_UC/worlds/Arena.wbt
+
+Legend: white = free, black = occupied, grey = unknown, orange arrow = robot (SLAM pose),
+blue line = planned path, red cross = current goal, grey cross = given-up frontier,
+red dots = red floor seen by camera, purple dots = camera obstacle points.
+Mouse wheel zooms, left-drag pans, 'a' re-fits the view.
+"""
+
+import json
+import math
+import os
+import sys
+import tkinter as tk
+
+PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser('~/perabots_slam.json')
+POLL_MS = 100
+
+
+class Viewer:
+    def __init__(self, root):
+        self.root = root
+        root.title('PeraBots SLAM viewer')
+        self.canvas = tk.Canvas(root, width=1000, height=700, bg='#9a9a9a', highlightthickness=0)
+        self.canvas.pack(fill='both', expand=True)
+        self.label = tk.Label(root, anchor='w', font=('monospace', 10), justify='left')
+        self.label.pack(fill='x')
+        self.snap, self.mtime = None, 0
+        self.scale, self.ox, self.oy = None, 0, 0     # px per metre, world->screen offset
+        self.drag = None
+        c = self.canvas
+        c.bind('<MouseWheel>', lambda e: self.zoom(1.1 if e.delta > 0 else 1 / 1.1, e.x, e.y))
+        c.bind('<Button-4>', lambda e: self.zoom(1.1, e.x, e.y))
+        c.bind('<Button-5>', lambda e: self.zoom(1 / 1.1, e.x, e.y))
+        c.bind('<ButtonPress-1>', lambda e: setattr(self, 'drag', (e.x, e.y)))
+        c.bind('<B1-Motion>', self.pan)
+        root.bind('a', lambda e: self.fit())
+        self.poll()
+
+    # ---- view transform: world (x right, y up) -> screen ---------------
+    def sx(self, x):
+        return self.ox + x * self.scale
+
+    def sy(self, y):
+        return self.oy - y * self.scale
+
+    def fit(self):
+        s = self.snap
+        if not s:
+            return
+        res = s['res']
+        pts = [(i * res, j * res) for i, j in s['occ'] + s['free']] + [tuple(s['pose'][:2])]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if w < 50 or h < 50:                          # window not realised yet
+            w, h = int(self.canvas['width']), int(self.canvas['height'])
+        span_x, span_y = max(max(xs) - min(xs), 0.5) + 0.2, max(max(ys) - min(ys), 0.5) + 0.2
+        self.scale = min(w / span_x, h / span_y)
+        self.ox = w / 2 - (min(xs) + max(xs)) / 2 * self.scale
+        self.oy = h / 2 + (min(ys) + max(ys)) / 2 * self.scale
+
+    def zoom(self, k, px, py):
+        if self.scale is None:
+            return
+        self.ox = px - (px - self.ox) * k
+        self.oy = py - (py - self.oy) * k
+        self.scale *= k
+        self.draw()
+
+    def pan(self, e):
+        if self.drag:
+            self.ox += e.x - self.drag[0]
+            self.oy += e.y - self.drag[1]
+            self.drag = (e.x, e.y)
+            self.draw()
+
+    # ---- data ----------------------------------------------------------
+    def poll(self):
+        try:
+            m = os.path.getmtime(PATH)
+            if m != self.mtime:
+                with open(PATH) as f:
+                    self.snap = json.load(f)
+                self.mtime = m
+                if self.scale is None:
+                    self.fit()
+                self.draw()
+        except (OSError, ValueError):
+            pass                                  # file missing or mid-write: try again
+        self.root.after(POLL_MS, self.poll)
+
+    def draw(self):
+        s, c = self.snap, self.canvas
+        if not s or self.scale is None:
+            return
+        c.delete('all')
+        res = s['res']
+        for cells, color in ((s['free'], '#f4f4f4'), (s['occ'], '#101010')):
+            for i, j in cells:
+                c.create_rectangle(self.sx(i * res), self.sy(j * res),
+                                   self.sx((i + 1) * res), self.sy((j + 1) * res),
+                                   fill=color, outline='')
+        if len(s['path']) > 1:
+            c.create_line(*[v for p in s['path'] for v in (self.sx(p[0]), self.sy(p[1]))],
+                          fill='#1f5fd6', width=2)
+        for x, y in s.get('blacklist', []):
+            self.cross(x, y, '#666666')
+        if s['goal']:
+            self.cross(*s['goal'], '#d01010')
+        for x, y in s.get('red_floor', []):
+            self.dot(x, y, '#d01010')
+        for x, y in s.get('cam_obstacles', []):
+            self.dot(x, y, '#8a2be2')
+        x, y, th = s['pose']
+        pts = []
+        for ang, r in ((0, 0.07), (2.5, 0.05), (-2.5, 0.05)):
+            pts += [self.sx(x + r * math.cos(th + ang)), self.sy(y + r * math.sin(th + ang))]
+        c.create_polygon(*pts, fill='#ff8c00', outline='black')
+        info = '   '.join(f'{k}: {v}' for k, v in s.get('info', {}).items())
+        self.label.config(text=f"{s['name']}  status={s['status']}"
+                               f"{' RECOVERING' if s['recovering'] else ''}  step={s['steps']}  "
+                               f"pose=({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f} deg)\n{info}")
+
+    def cross(self, x, y, color):
+        px, py = self.sx(x), self.sy(y)
+        self.canvas.create_line(px - 5, py - 5, px + 5, py + 5, fill=color, width=2)
+        self.canvas.create_line(px - 5, py + 5, px + 5, py - 5, fill=color, width=2)
+
+    def dot(self, x, y, color):
+        px, py = self.sx(x), self.sy(y)
+        self.canvas.create_oval(px - 2, py - 2, px + 2, py + 2, fill=color, outline='')
+
+
+if __name__ == '__main__':
+    root = tk.Tk()
+    Viewer(root)
+    root.mainloop()

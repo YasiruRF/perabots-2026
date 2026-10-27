@@ -7,6 +7,7 @@ Each section creates its own Explorer (own pose frame and map).
 import heapq
 import math
 
+from debug_view import DebugView
 from config import (AXLE_LENGTH, WHEEL_RADIUS, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS, V_MAX)
 from slam import Slam, wrap
 
@@ -114,7 +115,11 @@ def plan(slam, keep_goal, blacklist):
 
 
 class Explorer:
-    def __init__(self):
+    def __init__(self, name='explorer'):
+        self.name = name
+        self.info = {}                # free-form key/values the owner wants shown in the viewer
+        self.debug = DebugView()
+        self.status = 'explore'
         self.slam = Slam()
         self.goal = None
         self.path = []
@@ -128,6 +133,26 @@ class Explorer:
         self._ref = (0.0, 0.0, 0.0, 0)  # x, y, theta, step of the last "made progress" point
 
     def step(self, r):
+        left, right, self.status = self._step(r)
+        if self.debug.due():
+            self.debug.publish(self._snapshot())
+        return left, right, self.status
+
+    def _snapshot(self):
+        s = self.slam
+        cell = lambda c: [round(v, 3) for v in s.center(c)]
+        return {
+            'name': self.name, 'res': GRID_RES, 'status': self.status, 'steps': self.steps,
+            'recovering': self.recover_left > 0, 'info': self.info,
+            'pose': [s.x, s.y, s.theta],
+            'occ': [list(c) for c, v in s.grid.items() if s.is_occupied(c)],
+            'free': [list(c) for c in s.grid if s.is_free(c)],
+            'path': [cell(c) for c in self.path],
+            'goal': cell(self.goal) if self.goal else None,
+            'blacklist': [list(b) for b in self.blacklist],
+        }
+
+    def _step(self, r):
         s = self.slam
         s.update(r)
         self.steps += 1

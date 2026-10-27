@@ -18,7 +18,7 @@ from navigator import Explorer
 
 class ObstacleCourse:
     def __init__(self):
-        self.explorer = Explorer()
+        self.explorer = Explorer('section1')
         self._red_seen = 0
 
     def step(self, r):

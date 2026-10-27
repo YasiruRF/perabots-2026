@@ -16,7 +16,7 @@ class Maze:
     def __init__(self):
         self.blue_tiles = 0
         self.green_tiles = 0
-        self.explorer = Explorer()
+        self.explorer = Explorer('section2')
         self._tiles = []            # (x, y) of every coloured tile already counted
         self._last_color, self._streak = None, 0
 
