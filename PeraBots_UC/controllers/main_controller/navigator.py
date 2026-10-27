@@ -10,7 +10,7 @@ import math
 import vision
 from debug_view import DebugView, encode_image
 from config import (CAM_W, CAM_H, AXLE_LENGTH, WHEEL_RADIUS, MAX_SPEED, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS,
-                    V_MAX)
+                    V_MAX, SENSOR_POSES, DS_MAX)
 from slam import Slam, wrap
 
 SQ2 = math.sqrt(2)
@@ -41,10 +41,12 @@ PAD_CELLS = 6                 # search margin around the known map
 K_TURN = 2.5                  # rad/s per rad of heading error
 W_MAX = 3.0                   # rad/s body turn rate limit
 TURN_IN_PLACE = 1.0           # rad of heading error above which we stop and rotate
-STOP_MM = 55                  # something this close dead ahead: stop
-BRAKE_MM_PER_MS = 700.0       # clear space needed per m/s of speed (beyond STOP_MM): speed <= (ahead-STOP)/this
-PATH_HALF_MM = 95.0           # half-width of the swept path (robot + margin), from the axle line
-COS45 = 0.7071
+STOP_MM = 70                  # something this close ahead (gap in front of the robot): stop
+BRAKE_MM_PER_MS = 900.0       # clear space needed per m/s of speed (beyond STOP_MM): speed <= (ahead-STOP)/this
+PATH_HALF = 0.065             # m, half-width of the swept path (robot half-width 0.045 + 2 cm), from the axle line
+FRONT_EDGE = 0.026            # m ahead of the axle: front of the robot including its sensors
+FORWARD_BEAMS = [p for p in SENSOR_POSES if abs(p[3]) < 1.0]   # the forward fan (not the +-90 degree side beams)
+PROXIMITY_MM = 300.0          # steering away from something in the path fades out beyond this gap
 SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wanted: base + per m/s, capped
 K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
 K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
@@ -235,11 +237,12 @@ class Explorer:
         cell = lambda c: '(%.2f,%.2f)' % s.center(c) if c else '-'
         tgt = '(%.2f,%.2f)' % tuple(self.target) if self.target else '-'
         info = ' '.join('%s=%s' % kv for kv in self.info.items())
-        return ('[%s #%d] %s%s | pose x=%.3f y=%.3f th=%.1fdeg | ds F=%.0f FL=%.0f L=%.0f FR=%.0f R=%.0f mm | '
+        return ('[%s #%d] %s%s | pose x=%.3f y=%.3f th=%.1fdeg | ds F=%.0f FL=%.0f L=%.0f FR=%.0f R=%.0f L15=%.0f R15=%.0f L30=%.0f R30=%.0f mm | '
                 'rgb=%s yaw=%.1fdeg wheels=(%.2f,%.2f) | goal=%s target=%s path=%d blacklist=%d '
                 'cam_cells=%d red_pts=%d grid=%d occ=%d scan=%.1f | cmd L=%s R=%s | %s' % (
                     self.name, self.steps, self.status, ' RECOVER' if self.recover_left > 0 else '',
                     s.x, s.y, math.degrees(s.theta), r.front, r.front_left, r.left, r.front_right, r.right,
+                    r.front_l15, r.front_r15, r.front_l30, r.front_r30,
                     r.floor_rgb, math.degrees(r.yaw), r.left_wheel, r.right_wheel,
                     cell(self.goal), tgt, len(self.path), len(self.blacklist),
                     len(s.cam), len(self.red_points), len(s.grid), len(s.occupied_cells()),
@@ -407,10 +410,10 @@ class Explorer:
         return True
 
     def _approach(self, r, target):
-        """Drive straight at the target, slowing only for what is right ahead.
+        """Drive straight at the target, braking and steering for anything inside the swept path.
 
-        The side/diagonal beams are deliberately not used for slowing: near a narrow doorway they
-        see the walls beside us and would stall the robot just short of the goal.
+        Uses the same swept-path test as normal driving, so doorway walls beside the path don't stall
+        us but a wall or cube at an angle in front does.
         """
         s = self.slam
         dx, dy = target[0] - s.x, target[1] - s.y
@@ -425,27 +428,54 @@ class Explorer:
             err = wrap(math.atan2(dy, dx) - s.theta)
             v = 0.0 if abs(err) > 0.6 else APPROACH_SPEED * (1.0 - 0.5 * abs(err) / 0.6)
         w = max(-W_MAX, min(W_MAX, K_TURN * err))
-        v = min(v, max(0.0, (r.front - STOP_MM) / BRAKE_MM_PER_MS))   # front beam only, see docstring
+        v = min(v, self._speed_cap(r))
+        w += self._steer_away(r)
+        if self._ahead_mm(r) < STOP_MM:
+            v = 0.0
         if r.left < 35:
             w -= 1.0
         if r.right < 35:
             w += 1.0
+        w = max(-W_MAX, min(W_MAX, w))
         return self._wheels(v, w)
 
     # ---- path following -----------------------------------------------
     @staticmethod
-    def _ahead_mm(r):
-        """Distance (mm) to the nearest thing inside the robot's swept path.
+    def _hits_ahead(r):
+        """[(gap_mm, lateral_m)] for every forward beam whose hit point lies inside the swept path.
 
-        The front beam counts fully. A 45-degree beam only counts if what it hits lies within the
-        swept width (its lateral offset is under PATH_HALF_MM), and then by its forward component:
-        a corridor wall alongside us is not "ahead".
+        The hit point is computed from the beam's mounting pose and reading, so it works for any beam
+        in the fan. Walls alongside us (lateral offset beyond PATH_HALF) are not "ahead".
+        gap_mm is the free distance between the front of the robot and that point.
         """
-        ahead = r.front
-        for d in (r.front_left, r.front_right):
-            if 20.0 + COS45 * d < PATH_HALF_MM:
-                ahead = min(ahead, COS45 * d)
-        return ahead
+        hits = []
+        for name, ox, oy, ang in FORWARD_BEAMS:
+            d = getattr(r, name)
+            if d >= DS_MAX - 5:
+                continue
+            px = ox + d / 1000.0 * math.cos(ang)
+            py = oy + d / 1000.0 * math.sin(ang)
+            if px > 0.0 and abs(py) < PATH_HALF:
+                hits.append(((px - FRONT_EDGE) * 1000.0, py))
+        return hits
+
+    @classmethod
+    def _ahead_mm(cls, r):
+        """Free distance (mm) to the nearest thing inside the swept path (DS_MAX if nothing)."""
+        return min([gap for gap, _ in cls._hits_ahead(r)] + [DS_MAX])
+
+    @classmethod
+    def _steer_away(cls, r):
+        """Turn rate (rad/s, +ve = left) that steers away from things in the swept path, stronger when closer."""
+        left = right = 0.0
+        for gap, py in cls._hits_ahead(r):
+            prox = max(0.0, 1.0 - max(gap, 0.0) / PROXIMITY_MM)
+            push = prox * (PATH_HALF - abs(py)) / PATH_HALF
+            if py > 0.005:
+                left = max(left, push)
+            elif py < -0.005:
+                right = max(right, push)
+        return K_DIAG * (right - left)
 
     def _speed_cap(self, r):
         """Fastest speed (m/s) from which we can still stop before what is ahead."""
@@ -495,10 +525,7 @@ class Explorer:
             w -= K_SIDE * (safe - r.left) / safe
         if r.right < safe:
             w += K_SIDE * (safe - r.right) / safe
-        for d, sign in ((r.front_left, -1.0), (r.front_right, 1.0)):  # obstacle at a front corner: steer away
-            lateral = 20.0 + COS45 * d
-            if lateral < PATH_HALF_MM:
-                w += sign * K_DIAG * (PATH_HALF_MM - lateral) / PATH_HALF_MM
+        w += self._steer_away(r)                                     # something in the swept path: steer away
         if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM:       # between two walls: stay in the middle
             w += K_CENTRE * (r.left - r.right) / 1000.0
         if ahead < STOP_MM:                                           # about to touch: stop and turn to the open side

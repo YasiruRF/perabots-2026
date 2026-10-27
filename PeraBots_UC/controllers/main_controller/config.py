@@ -32,6 +32,10 @@ SENSOR_POSES = (
     ('right',       0.015, -0.026, -1.5708),
     ('front_left',  0.026,  0.02,   0.7854),
     ('front_right', 0.026, -0.02,  -0.7854),
+    ('front_l15',   0.026,  0.008,  0.2618),
+    ('front_r15',   0.026, -0.008, -0.2618),
+    ('front_l30',   0.026,  0.014,  0.5236),
+    ('front_r30',   0.026, -0.014, -0.5236),
 )
 COLOR_SENSOR_X = 0.02   # m, colour sensor sample point ahead of the wheel axle
 

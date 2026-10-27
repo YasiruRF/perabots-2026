@@ -191,7 +191,7 @@ class Maze:
             if r.left < SIDE_VALID_MM and r.right < SIDE_VALID_MM:
                 lat = (r.left - r.right) / 1000.0          # more room on the left -> steer left
             w = K_HEADING * wrap(eth - s.theta) + K_LATERAL * lat
-            return self.explorer._wheels(V_CENTRE, w)
+            return self.explorer._wheels(min(V_CENTRE, self.explorer._speed_cap(r)), w)
         if self._mode == 'mark':
             self._mark_left -= 1
             if self._mark_left <= 0:

@@ -90,6 +90,43 @@ PROTO TwoWheelRobot [
         0.5 500 0
       ]
     }
+    # forward fan: 15 and 30 degree beams fill the gaps between the front and 45 degree beams
+    DistanceSensor {
+      translation 0.041 0.008 0.035
+      rotation 0 0 1 0.2618
+      name "ds_front_l15"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    DistanceSensor {
+      translation 0.041 -0.008 0.035
+      rotation 0 0 1 -0.2618
+      name "ds_front_r15"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    DistanceSensor {
+      translation 0.041 0.014 0.035
+      rotation 0 0 1 0.5236
+      name "ds_front_l30"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
+    DistanceSensor {
+      translation 0.041 -0.014 0.035
+      rotation 0 0 1 -0.5236
+      name "ds_front_r30"
+      lookupTable [
+        0 0 0
+        0.5 500 0
+      ]
+    }
     # IMU: imu.getRollPitchYaw() -> rad, gyro.getValues() -> angular rate rad/s
     InertialUnit {
       translation 0 0 0.04
