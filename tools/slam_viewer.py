@@ -6,12 +6,14 @@
 Start Webots with the same path in the environment so the controller writes snapshots:
     PERABOTS_DEBUG=$HOME/perabots_slam.json webots PeraBots_UC/worlds/Arena.wbt
 
+Right panel: the robot camera with the detection overlay.
 Legend: white = free, black = occupied, grey = unknown, orange arrow = robot (SLAM pose),
 blue line = planned path, red cross = current goal, grey cross = given-up frontier,
 red dots = red floor seen by camera, red ring = camera target being driven to, purple dots = camera obstacle points.
 Mouse wheel zooms, left-drag pans, 'a' re-fits the view.
 """
 
+import base64
 import json
 import math
 import os
@@ -26,10 +28,20 @@ class Viewer:
     def __init__(self, root):
         self.root = root
         root.title('PeraBots SLAM viewer')
-        self.canvas = tk.Canvas(root, width=1000, height=700, bg='#9a9a9a', highlightthickness=0)
-        self.canvas.pack(fill='both', expand=True)
         self.label = tk.Label(root, anchor='w', font=('monospace', 10), justify='left')
-        self.label.pack(fill='x')
+        self.label.pack(side='bottom', fill='x')
+        body = tk.Frame(root)
+        body.pack(fill='both', expand=True)
+        self.canvas = tk.Canvas(body, width=760, height=700, bg='#9a9a9a', highlightthickness=0)
+        self.canvas.pack(side='left', fill='both', expand=True)
+        side = tk.Frame(body)
+        side.pack(side='right', fill='y')
+        tk.Label(side, text='Robot camera + detections', font=('monospace', 10, 'bold')).pack()
+        self.cam_canvas = tk.Canvas(side, width=400, height=400, bg='black', highlightthickness=0)
+        self.cam_canvas.pack()
+        self.cam_label = tk.Label(side, anchor='w', justify='left', font=('monospace', 9), wraplength=400)
+        self.cam_label.pack(fill='x')
+        self.cam_photo = None
         self.snap, self.mtime = None, 0
         self.scale, self.ox, self.oy = None, 0, 0     # px per metre, world->screen offset
         self.drag = None
@@ -125,9 +137,37 @@ class Viewer:
             pts += [self.sx(x + r * math.cos(th + ang)), self.sy(y + r * math.sin(th + ang))]
         c.create_polygon(*pts, fill='#ff8c00', outline='black')
         info = '   '.join(f'{k}: {v}' for k, v in s.get('info', {}).items())
+        self.draw_camera(s.get('camera'))
         self.label.config(text=f"{s['name']}  status={s['status']}"
                                f"{' RECOVERING' if s['recovering'] else ''}  step={s['steps']}  "
                                f"pose=({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f} deg)\n{info}")
+
+    def draw_camera(self, cam):
+        c, Z = self.cam_canvas, 4
+        c.delete('all')
+        if not cam:
+            self.cam_label.config(text='no camera data (camera analysis is only on in Section 1)')
+            return
+        self.cam_photo = tk.PhotoImage(data=base64.b64decode(cam['ppm'])).zoom(Z, Z)
+        c.create_image(0, 0, image=self.cam_photo, anchor='nw')
+        w, h = cam['w'] * Z, cam['h'] * Z
+        for u in range(1, cam['w'], cam['col_step']):                  # scanned columns
+            c.create_line(u * Z + 2, 0, u * Z + 2, 8, fill='#00e0e0')
+        c.create_line(0, cam['horizon'] * Z, w, cam['horizon'] * Z, fill='#4080ff', dash=(4, 4))
+        c.create_line(0, cam['row_min'] * Z, w, cam['row_min'] * Z, fill='#e0e000', dash=(2, 4))
+        n_obs = n_red = 0
+        for u, v, kind in cam['marks']:
+            x, y = u * Z + 2, v * Z + 2
+            if kind == 'o':                                             # dark pixel = obstacle base
+                n_obs += 1
+                c.create_line(x, h, x, y, fill='#40ff40')              # green = floor seen up to here
+                c.create_rectangle(x - 4, y - 4, x + 4, y + 4, outline='#ff40ff', width=2)
+            else:                                                       # red floor
+                n_red += 1
+                c.create_oval(x - 4, y - 4, x + 4, y + 4, outline='#ff2020', width=2)
+        self.cam_label.config(text=f"magenta box = obstacle base (dark), red ring = red floor, green = free floor\n"
+                                   f"cyan ticks = scanned columns, blue = horizon, yellow = nearest-to-horizon row used\n"
+                                   f"obstacle columns: {n_obs}   red columns: {n_red}")
 
     def cross(self, x, y, color):
         px, py = self.sx(x), self.sy(y)

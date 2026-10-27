@@ -28,6 +28,7 @@ class Maze:
         """
         left, right, _status = self.explorer.step(r)   # _status == 'explored' when no frontier is left
         self._count_tile(r)
+        self.explorer.info.update(floor=self._last_color, blue=self.blue_tiles, green=self.green_tiles)
         # TODO: go to the end cell once exploration is done (finished=True); not implemented yet
         return left, right, False
 

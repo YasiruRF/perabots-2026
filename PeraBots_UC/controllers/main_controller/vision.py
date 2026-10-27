@@ -26,16 +26,17 @@ def range_error(d):
 
 
 def process(img, x, y, theta):
-    """Return (obstacle_points, cleared_points, red_points) in the SLAM frame.
+    """Return (obstacle_points, cleared_points, red_points, marks) in the SLAM frame.
 
     obstacle_points: [(x, y)] bases of dark objects
     cleared_points:  [(x, y)] points seen as bare floor (to forget stale obstacles)
     red_points:      [(x, y, d)] red floor, d = forward distance from the camera
+    marks:           [(u, v, 'o'|'r')] image pixels of the detections (for the viewer overlay)
     """
     if not img:
-        return [], [], []
+        return [], [], [], []
     c, s = math.cos(theta), math.sin(theta)
-    obstacles, cleared, red = [], [], []
+    obstacles, cleared, red, marks = [], [], [], []
 
     def world(d, lat):
         px, py = CAM_X + d, d * lat
@@ -43,7 +44,7 @@ def process(img, x, y, theta):
 
     for u in range(1, CAM_W, COL_STEP):
         lat = (CX - u - 0.5) / F              # tan(bearing), +ve = left
-        hit_d, red_here = None, None
+        hit_d, red_here, hit_v, red_v = None, None, None, None
         for v in range(CAM_H - 1, ROW_MIN - 1, -1):
             i = 4 * (v * CAM_W + u)
             b, g, r = img[i], img[i + 1], img[i + 2]
@@ -53,17 +54,19 @@ def process(img, x, y, theta):
             if max(r, g, b) < DARK_MAX:
                 edge = CAM_HEIGHT * F / (v + 1 - CY)      # lower edge of the dark pixel
                 if edge <= OBSTACLE_RANGE:
-                    hit_d = edge
+                    hit_d, hit_v = edge, v
                 break
             if red_here is None and r > 60 and r > 2.5 * g and r > 2.5 * b:
-                red_here = d
+                red_here, red_v = d, v
         if hit_d is not None:
             obstacles.append(world(hit_d, lat))
+            marks.append((u, hit_v, 'o'))
         if red_here is not None:
             red.append(world(red_here, lat) + (red_here,))
+            marks.append((u, red_v, 'r'))
         d = 0.1
         end = hit_d if hit_d is not None else OBSTACLE_RANGE
         while d < end - CLEAR_STEP:
             cleared.append(world(d, lat))
             d += CLEAR_STEP
-    return obstacles, cleared, red
+    return obstacles, cleared, red, marks

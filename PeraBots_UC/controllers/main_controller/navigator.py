@@ -8,8 +8,8 @@ import heapq
 import math
 
 import vision
-from debug_view import DebugView
-from config import (AXLE_LENGTH, WHEEL_RADIUS, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS, V_MAX)
+from debug_view import DebugView, encode_image
+from config import (CAM_W, CAM_H, AXLE_LENGTH, WHEEL_RADIUS, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS, V_MAX)
 from slam import Slam, wrap
 
 SQ2 = math.sqrt(2)
@@ -138,6 +138,8 @@ class Explorer:
         self.name = name
         self.camera = camera          # analyse the forward camera (Section 1 only: white floor)
         self.red_points = []          # [(x, y, d)] red floor seen this step
+        self.cam_marks = []           # [(u, v, kind)] detections in image pixels
+        self.cmd = (0.0, 0.0)
         self.target = None            # (x, y) the owner wants us to drive to instead of exploring
         self.target_ignore = 0
         self._planned_target = None
@@ -158,11 +160,29 @@ class Explorer:
 
     def step(self, r):
         left, right, self.status = self._step(r)
+        self.cmd = (left, right)
+        if self.debug.log_due():
+            self.debug.log(self._log_line(r))
         if self.debug.due():
-            self.debug.publish(self._snapshot())
+            self.debug.publish(self._snapshot(r))
         return left, right, self.status
 
-    def _snapshot(self):
+    def _log_line(self, r):
+        s, f = self.slam, lambda v: '%.2f' % v
+        cell = lambda c: '(%.2f,%.2f)' % s.center(c) if c else '-'
+        tgt = '(%.2f,%.2f)' % tuple(self.target) if self.target else '-'
+        info = ' '.join('%s=%s' % kv for kv in self.info.items())
+        return ('[%s #%d] %s%s | pose x=%.3f y=%.3f th=%.1fdeg | ds F=%.0f FL=%.0f L=%.0f FR=%.0f R=%.0f mm | '
+                'rgb=%s yaw=%.1fdeg wheels=(%.2f,%.2f) | goal=%s target=%s path=%d blacklist=%d '
+                'cam_cells=%d red_pts=%d grid=%d occ=%d scan=%.1f | cmd L=%s R=%s | %s' % (
+                    self.name, self.steps, self.status, ' RECOVER' if self.recover_left > 0 else '',
+                    s.x, s.y, math.degrees(s.theta), r.front, r.front_left, r.left, r.front_right, r.right,
+                    r.floor_rgb, math.degrees(r.yaw), r.left_wheel, r.right_wheel,
+                    cell(self.goal), tgt, len(self.path), len(self.blacklist),
+                    len(s.cam), len(self.red_points), len(s.grid), len(s.occupied_cells()),
+                    self.scan_total, f(self.cmd[0]), f(self.cmd[1]), info))
+
+    def _snapshot(self, r):
         s = self.slam
         cell = lambda c: [round(v, 3) for v in s.center(c)]
         return {
@@ -177,6 +197,10 @@ class Explorer:
             'target': list(self.target) if self.target else None,
             'red_floor': [[p[0], p[1]] for p in self.red_points],
             'cam_obstacles': [cell(c) for c in s.cam],
+            'camera': {'w': CAM_W, 'h': CAM_H, 'ppm': encode_image(r.camera_image, CAM_W, CAM_H),
+                       'marks': self.cam_marks, 'col_step': vision.COL_STEP, 'row_min': vision.ROW_MIN,
+                       'horizon': vision.CY} if self.camera and r.camera_image else None,
+            'cmd': list(self.cmd),
         }
 
     def _step(self, r):
@@ -211,7 +235,7 @@ class Explorer:
     # ---- planning -----------------------------------------------------
     def _see(self, r):
         s = self.slam
-        obstacles, cleared, red = vision.process(r.camera_image, s.x, s.y, s.theta)
+        obstacles, cleared, red, self.cam_marks = vision.process(r.camera_image, s.x, s.y, s.theta)
         for p in cleared:
             s.cam.pop(s.cell(*p), None)
         for p in obstacles:
