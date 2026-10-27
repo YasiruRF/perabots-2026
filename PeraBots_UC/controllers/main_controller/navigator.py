@@ -53,10 +53,26 @@ APPROACH_SPEED = 0.12         # m/s, final straight run onto a camera target
 CREEP_LIMIT = 25              # steps of creeping at the target point before giving up on it
 REACHED = 0.04                # m, target point reached
 CREEP_SPEED = 0.06            # m/s when the path is empty (arrived at the goal cell)
+GAIN_WINDOW = 10              # cells (0.25 m) either side when measuring how unknown a frontier's surroundings are
+GAIN_CANDIDATES = 40          # frontiers (cheapest first) scored for unknown-ness
+UNKNOWN_WEIGHT = 0.6          # m of path cost a fully unknown surrounding is worth (greedy mode)
+GOAL_PATIENCE = 30            # steps without getting closer to the goal before we declare it unreachable
+MAX_GOAL_SWITCHES = 4         # goals tried in one planning round before giving up for this step
 MAX_RELAX = 2                 # how far the frontier test is relaxed on each retry after "explored"
 
 
-def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False):
+def _unknown_fraction(slam, c):
+    """Share of unknown cells in a window around c (sampled every 2nd cell): 0 = all known, 1 = all unknown."""
+    n = unknown = 0
+    for dx in range(-GAIN_WINDOW, GAIN_WINDOW + 1, 2):
+        for dy in range(-GAIN_WINDOW, GAIN_WINDOW + 1, 2):
+            n += 1
+            unknown += slam.is_unknown((c[0] + dx, c[1] + dy))
+    return unknown / n
+
+
+def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False,
+         unknown_weight=0.0):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     This is a flood fill (wavefront) from the robot over the memory map. Occupied cells are blocked;
@@ -126,11 +142,16 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
     if keep_goal in dist and keep_goal in frontiers:
         goal = keep_goal                      # hysteresis: don't flip-flop between frontiers
     else:
-        def score(c):
+        def base(c):
             cx, cy = slam.center(c)
             turn = abs(wrap(math.atan2(cy - slam.y, cx - slam.x) - slam.theta))
             return dist[c] * GRID_RES + HEADING_WEIGHT * turn
-        goal = min(frontiers, key=score)
+        if unknown_weight:
+            # greedy: pull hard towards frontiers surrounded by the most unexplored space
+            shortlist = sorted(frontiers, key=base)[:GAIN_CANDIDATES]
+            goal = min(shortlist, key=lambda c: base(c) - unknown_weight * _unknown_fraction(slam, c))
+        else:
+            goal = min(frontiers, key=base)
 
     return goal, _trace(parent, goal, start)
 
@@ -145,13 +166,16 @@ def _trace(parent, goal, start):
 
 
 class Explorer:
-    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False):
+    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False,
+                 greedy=False):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
+        self.greedy = greedy          # Section 1: favour unknown space, abandon goals that make no progress
+        self._watch = (None, 0.0, 0)  # goal, best remaining path length (m), step when it last improved
         self.inspect = inspect        # also treat floor the camera has not seen yet as something to explore
         self.approach = False         # owner asks for a straight final run onto self.target
         self.approach_failed = False
@@ -285,8 +309,30 @@ class Explorer:
             if math.hypot(gx - s.x, gy - s.y) < GOAL_TOL:
                 self.blacklist.append((gx, gy))
                 self.goal = None
+        for _ in range(MAX_GOAL_SWITCHES):
+            self._plan_once(target)
+            if not self.greedy or not self._unreachable():
+                break
+            if self.target is None and self.goal is not None:   # no progress: give this goal up, take the next best
+                self.blacklist.append(s.center(self.goal))
+            self.goal, self.path, self._watch = None, [], (None, 0.0, self.steps)
+
+    def _plan_once(self, target):
+        s = self.slam
         self.goal, self.path = plan(s, self.goal, self.blacklist, target, self.revisit_cost,
-                                    FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect)
+                                    FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect,
+                                    UNKNOWN_WEIGHT if self.greedy else 0.0)
+
+    def _unreachable(self):
+        """True when the current goal has not got closer for GOAL_PATIENCE steps (blocked, oscillating...)."""
+        if self.goal is None:
+            return False
+        goal, best, since = self._watch
+        remaining = len(self.path) * GRID_RES
+        if goal != self.goal or remaining < best - 0.03:
+            self._watch = (self.goal, remaining, self.steps)
+            return False
+        return self.steps - since > GOAL_PATIENCE
 
     def _scan(self):
         """No frontier known: rotate in place to look around; give up after a full turn."""
