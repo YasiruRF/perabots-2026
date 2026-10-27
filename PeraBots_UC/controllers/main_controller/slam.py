@@ -23,6 +23,7 @@ class Slam:
     def __init__(self):
         self.x = self.y = self.theta = 0.0
         self.grid = {}
+        self.cam = {}                   # camera-seen obstacle cells -> step last seen (soft hints)
         self._yaw0 = self._wl = self._wr = None
 
     # ---- update -------------------------------------------------------
@@ -54,6 +55,7 @@ class Slam:
             cells = list(_bresenham(self.cell(sx, sy), self.cell(ex, ey)))
             for cell in cells[:-1]:
                 self._add(cell, L_FREE)
+                self.cam.pop(cell, None)
             self._add(cells[-1], L_OCC if hit else L_FREE)
 
     def _add(self, cell, delta):

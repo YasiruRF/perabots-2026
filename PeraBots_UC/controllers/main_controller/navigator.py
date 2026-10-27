@@ -7,6 +7,7 @@ Each section creates its own Explorer (own pose frame and map).
 import heapq
 import math
 
+import vision
 from debug_view import DebugView
 from config import (AXLE_LENGTH, WHEEL_RADIUS, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS, V_MAX)
 from slam import Slam, wrap
@@ -26,6 +27,8 @@ def _disc(radius):
 HARD, NEAR = _disc(ROBOT_RADIUS), _disc(NEAR_RADIUS)
 
 HARD_COST, NEAR_COST, UNKNOWN_COST = 15.0, 2.0, 1.0   # extra multiples of the step length
+CAM_COST = 6.0                # cells near camera-seen obstacles (soft: camera range is imprecise)
+CAM_TTL = 80                  # control steps a camera obstacle is remembered
 FRONTIER_MIN_UNKNOWN = 3      # unknown neighbours (of 8) that make a free cell a frontier
 HEADING_WEIGHT = 0.10         # m of path cost per rad of turn needed (prefers going straight on)
 GOAL_TOL = 0.08               # m, frontier counts as reached
@@ -43,9 +46,11 @@ STUCK_STEPS = 40              # control steps (~2.5 s) with no pose change
 STUCK_MOVE = 0.03
 RECOVER_STEPS = 16
 SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
+TARGET_IGNORE_STEPS = 100     # after getting stuck, ignore the camera target for this long
+TARGET_REPLAN_DIST = 0.10     # m the target may move before we replan immediately
 
 
-def plan(slam, keep_goal, blacklist):
+def plan(slam, keep_goal, blacklist, target=None):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     Occupied cells are blocked; inflated cells are allowed but expensive (never a dead end);
@@ -59,9 +64,15 @@ def plan(slam, keep_goal, blacklist):
         for dx, dy in HARD:
             hard.add((i + dx, j + dy))
 
+    camzone = set()
+    for (i, j) in slam.cam:
+        for dx, dy in HARD:
+            camzone.add((i + dx, j + dy))
+
     start = slam.cell(slam.x, slam.y)
-    xs = [c[0] for c in slam.grid] + [start[0]]
-    ys = [c[1] for c in slam.grid] + [start[1]]
+    tcell = slam.cell(*target) if target else None
+    xs = [c[0] for c in slam.grid] + [start[0]] + ([tcell[0]] if tcell else [])
+    ys = [c[1] for c in slam.grid] + [start[1]] + ([tcell[1]] if tcell else [])
     ilo, ihi = min(xs) - PAD_CELLS, max(xs) + PAD_CELLS
     jlo, jhi = min(ys) - PAD_CELLS, max(ys) + PAD_CELLS
 
@@ -70,7 +81,7 @@ def plan(slam, keep_goal, blacklist):
         return any(math.hypot(cx - bx, cy - by) < BLACKLIST_RADIUS for bx, by in blacklist)
 
     def is_frontier(c):
-        if not slam.is_free(c) or c in hard:
+        if not slam.is_free(c) or c in hard or c in camzone:
             return False
         unknown = sum(1 for dx, dy in RING if slam.is_unknown((c[0] + dx, c[1] + dy)))
         return unknown >= FRONTIER_MIN_UNKNOWN and not blacklisted(c)
@@ -88,6 +99,8 @@ def plan(slam, keep_goal, blacklist):
             if not (ilo <= n[0] <= ihi and jlo <= n[1] <= jhi) or n in occ:
                 continue
             extra = HARD_COST if n in hard else NEAR_COST if n in near else 0.0
+            if n in camzone and n not in hard:
+                extra += CAM_COST
             if slam.is_unknown(n):
                 extra += UNKNOWN_COST
             nd = d + w * (1.0 + extra)
@@ -95,6 +108,8 @@ def plan(slam, keep_goal, blacklist):
                 dist[n], parent[n] = nd, c
                 heapq.heappush(heap, (nd, n))
 
+    if tcell is not None and tcell in dist and tcell not in occ:
+        return tcell, _trace(parent, tcell, start)       # camera target (red floor) beats frontiers
     if not frontiers:
         return None, []
     if keep_goal in dist and keep_goal in frontiers:
@@ -106,17 +121,26 @@ def plan(slam, keep_goal, blacklist):
             return dist[c] * GRID_RES + HEADING_WEIGHT * turn
         goal = min(frontiers, key=score)
 
+    return goal, _trace(parent, goal, start)
+
+
+def _trace(parent, goal, start):
     path, c = [], goal
     while c != start:
         path.append(c)
         c = parent[c]
     path.reverse()
-    return goal, path
+    return path
 
 
 class Explorer:
-    def __init__(self, name='explorer'):
+    def __init__(self, name='explorer', camera=False):
         self.name = name
+        self.camera = camera          # analyse the forward camera (Section 1 only: white floor)
+        self.red_points = []          # [(x, y, d)] red floor seen this step
+        self.target = None            # (x, y) the owner wants us to drive to instead of exploring
+        self.target_ignore = 0
+        self._planned_target = None
         self.info = {}                # free-form key/values the owner wants shown in the viewer
         self.debug = DebugView()
         self.status = 'explore'
@@ -150,12 +174,17 @@ class Explorer:
             'path': [cell(c) for c in self.path],
             'goal': cell(self.goal) if self.goal else None,
             'blacklist': [list(b) for b in self.blacklist],
+            'target': list(self.target) if self.target else None,
+            'red_floor': [[p[0], p[1]] for p in self.red_points],
+            'cam_obstacles': [cell(c) for c in s.cam],
         }
 
     def _step(self, r):
         s = self.slam
         s.update(r)
         self.steps += 1
+        if self.camera:
+            self._see(r)
         if self.steps == 1:
             self._ref = (s.x, s.y, s.theta, 0)
 
@@ -163,8 +192,12 @@ class Explorer:
             self.recover_left -= 1
             return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
 
-        if self.steps % REPLAN_STEPS == 1 or not self.path:
-            self._replan()
+        target = self.target if self.steps >= self.target_ignore else None
+        moved = (target is None) != (self._planned_target is None) or (
+            target and self._planned_target and
+            math.hypot(target[0] - self._planned_target[0], target[1] - self._planned_target[1]) > TARGET_REPLAN_DIST)
+        if self.steps % REPLAN_STEPS == 1 or not self.path or moved:
+            self._replan(target)
 
         if self.goal is None:
             cmd = self._scan()
@@ -176,14 +209,27 @@ class Explorer:
         return (*self._follow(r), 'explore')
 
     # ---- planning -----------------------------------------------------
-    def _replan(self):
+    def _see(self, r):
         s = self.slam
-        if self.goal is not None:
+        obstacles, cleared, red = vision.process(r.camera_image, s.x, s.y, s.theta)
+        for p in cleared:
+            s.cam.pop(s.cell(*p), None)
+        for p in obstacles:
+            s.cam[s.cell(*p)] = self.steps
+        if self.steps % 10 == 0:
+            for c in [c for c, t in s.cam.items() if self.steps - t > CAM_TTL]:
+                del s.cam[c]
+        self.red_points = red
+
+    def _replan(self, target):
+        s = self.slam
+        self._planned_target = target
+        if self.goal is not None and target is None:
             gx, gy = s.center(self.goal)
             if math.hypot(gx - s.x, gy - s.y) < GOAL_TOL:
                 self.blacklist.append((gx, gy))
                 self.goal = None
-        self.goal, self.path = plan(s, self.goal, self.blacklist)
+        self.goal, self.path = plan(s, self.goal, self.blacklist, target)
 
     def _scan(self):
         """No frontier known: rotate in place to look around; give up after a full turn."""
@@ -205,7 +251,9 @@ class Explorer:
             return False
         if self.steps - rstep < STUCK_STEPS:
             return False
-        if self.goal is not None:                     # give up on this frontier
+        if self.target is not None:
+            self.target_ignore = self.steps + TARGET_IGNORE_STEPS
+        elif self.goal is not None:                   # give up on this frontier
             self.blacklist.append(s.center(self.goal))
         self.goal, self.path = None, []
         self.recover_dir = 1 if (r.left + r.front_left) >= (r.right + r.front_right) else -1

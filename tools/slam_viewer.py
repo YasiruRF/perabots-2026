@@ -8,7 +8,7 @@ Start Webots with the same path in the environment so the controller writes snap
 
 Legend: white = free, black = occupied, grey = unknown, orange arrow = robot (SLAM pose),
 blue line = planned path, red cross = current goal, grey cross = given-up frontier,
-red dots = red floor seen by camera, purple dots = camera obstacle points.
+red dots = red floor seen by camera, red ring = camera target being driven to, purple dots = camera obstacle points.
 Mouse wheel zooms, left-drag pans, 'a' re-fits the view.
 """
 
@@ -112,6 +112,9 @@ class Viewer:
             self.cross(x, y, '#666666')
         if s['goal']:
             self.cross(*s['goal'], '#d01010')
+        if s.get('target'):
+            px, py = self.sx(s['target'][0]), self.sy(s['target'][1])
+            self.canvas.create_oval(px - 8, py - 8, px + 8, py + 8, outline='#d01010', width=3)
         for x, y in s.get('red_floor', []):
             self.dot(x, y, '#d01010')
         for x, y in s.get('cam_obstacles', []):

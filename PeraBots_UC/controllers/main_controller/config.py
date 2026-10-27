@@ -32,3 +32,8 @@ COLOR_SENSOR_X = 0.02   # m, colour sensor sample point ahead of the wheel axle
 
 START_ZONE_CLEAR = 0.40  # m from the start pose before a red tile counts as the transition zone
 TILE_MERGE_DIST = 0.15   # m, colour readings closer than this are the same tile
+
+# --- Forward camera (TwoWheelRobot.proto: 100x100, fov 1.047, 0.042 m ahead of origin, 0.05 m high) ---
+CAM_W, CAM_H, CAM_FOV = 100, 100, 1.047
+CAM_X = 0.027           # m ahead of the wheel axle
+CAM_HEIGHT = 0.05       # m above the floor
