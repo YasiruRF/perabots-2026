@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from controller import Robot
 
-from config import TIME_STEP, MAX_SPEED
+from config import TIME_STEP, MAX_SPEED, WHEEL_ACCEL
 
 
 @dataclass
@@ -36,6 +36,7 @@ class Hardware:
         self.right_motor = get('right_wheel_motor')
         for m in (self.left_motor, self.right_motor):
             m.setPosition(float('inf'))
+            m.setAcceleration(WHEEL_ACCEL)     # ramp speed changes instead of jumping (keeps the rear on the caster)
             m.setVelocity(0.0)
         # never command more than the motors allow (Webots errors above maxVelocity)
         self.max_speed = min(MAX_SPEED, self.left_motor.getMaxVelocity(), self.right_motor.getMaxVelocity())

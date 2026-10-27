@@ -1,6 +1,9 @@
 """Constants shared by all controller modules. Tune values here."""
 
 TIME_STEP = 64          # ms per control step
+# Wheel acceleration limit: the wheels sit 1.5 cm ahead of the body centre, so stopping too hard pitches the
+# car onto its nose and lifts the rear off the caster. 125 rad/s^2 = 2.5 m/s^2 at the 0.02 m wheel radius.
+WHEEL_ACCEL = 125.0     # rad/s^2, lower it if the rear still lifts
 MAX_SPEED = 10.0        # rad/s, motor maxVelocity (Webots default; the drivetrain is locked by the rulebook)
 
 # Robot geometry (from TwoWheelRobot.proto - locked by the rulebook)
