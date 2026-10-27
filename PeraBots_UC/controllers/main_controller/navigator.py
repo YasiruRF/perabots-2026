@@ -56,6 +56,9 @@ LOOKAHEAD_PER_MS = 0.35       # extra pursuit lookahead (m) per m/s of speed
 PURSUIT_HALF_WIDTH = 0.045    # m, clearance checked either side of the line to the pursuit point
 STICKY_RADIUS = 0.5           # m around the previous goal that still counts as "the same direction"
 STICKY_BONUS = 0.25           # m of score credited to candidates near the previous goal (less goal jumping)
+SCAN_MIN_TRAVEL = 0.8         # m driven since the last 360 scan before another is allowed
+SPIN_RATE = 2.5               # rad/s of the in-place 360 scan
+SPIN_ABORT_SIDE_MM = 45       # a wall this close beside us cancels the spin (the tail swings out)
 NOGOAL_DEBOUNCE = 3           # steps without a goal before we start spinning to look around
 STUCK_STEPS = 40              # control steps (~2.5 s) with no pose change
 STUCK_MOVE = 0.03
@@ -184,7 +187,7 @@ def _trace(parent, goal, start):
 
 class Explorer:
     def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False,
-                 greedy=False):
+                 greedy=False, scan_at_decisions=False):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
@@ -197,6 +200,11 @@ class Explorer:
         self.approach = False         # owner asks for a straight final run onto self.target
         self.approach_failed = False
         self._creep = 0
+        self.scan_at_decisions = scan_at_decisions   # Section 1: spin 360 degrees when picking a new goal
+        self._spin_left = 0.0
+        self._spin_prev = 0.0
+        self._spin_dir = 1.0
+        self._last_scan_xy = (0.0, 0.0)
         self._last_goal_xy = None
         self._nogoal = 0
         self.flags = []               # [(x, y, kind)] things the owner wants drawn in the viewer
@@ -295,6 +303,11 @@ class Explorer:
         if self.steps % REPLAN_STEPS == 1 or not self.path or moved:
             self._replan(target)
 
+        if self._spin_left > 0:
+            cmd = self._spin(r, target)
+            if cmd:
+                return (*cmd, 'explore')
+
         if self.goal is None:
             self._nogoal += 1
             if self._nogoal <= NOGOAL_DEBOUNCE:          # probably just between frontiers: keep rolling
@@ -328,6 +341,7 @@ class Explorer:
     def _replan(self, target):
         s = self.slam
         self._planned_target = target
+        prev_goal = self.goal
         if self.goal is not None and target is None:
             gx, gy = s.center(self.goal)
             if math.hypot(gx - s.x, gy - s.y) < GOAL_TOL:
@@ -340,6 +354,17 @@ class Explorer:
             if self.target is None and self.goal is not None:   # no progress: give this goal up, take the next best
                 self.blacklist.append(s.center(self.goal))
             self.goal, self.path, self._watch = None, [], (None, 0.0, self.steps)
+        self._maybe_start_spin(prev_goal, target)
+
+    def _maybe_start_spin(self, prev_goal, target):
+        """A new goal was just chosen: at a decision point look all the way round first."""
+        s = self.slam
+        if (not self.scan_at_decisions or target is not None or self.goal is None or self.goal == prev_goal
+                or self._spin_left > 0):
+            return
+        if math.hypot(s.x - self._last_scan_xy[0], s.y - self._last_scan_xy[1]) < SCAN_MIN_TRAVEL:
+            return
+        self._spin_left, self._spin_prev, self._last_scan_xy = 2 * math.pi, s.theta, (s.x, s.y)
 
     def _plan_once(self, target):
         s = self.slam
@@ -348,6 +373,26 @@ class Explorer:
                                     UNKNOWN_WEIGHT if self.greedy else 0.0, self._last_goal_xy)
         if self.goal is not None:
             self._last_goal_xy = s.center(self.goal)
+
+    def _spin(self, r, target):
+        """One in-place turn (360 degrees) so the camera and beams see everything around us.
+
+        Returns the wheel command, or None when the spin is over/cancelled (red appeared, wall too close).
+        """
+        s = self.slam
+        if target is not None or min(r.left, r.right) < SPIN_ABORT_SIDE_MM or self._ahead_mm(r) < STOP_MM:
+            self._spin_left = 0.0
+            self._ref = (s.x, s.y, s.theta, self.steps)
+            return None
+        if self._spin_left == 2 * math.pi:               # first step of this spin: pick the open side
+            self._spin_dir = 1.0 if (r.left + r.front_left) >= (r.right + r.front_right) else -1.0
+        self._spin_left -= abs(wrap(s.theta - self._spin_prev))
+        self._spin_prev = s.theta
+        self._ref = (s.x, s.y, s.theta, self.steps)      # turning in place is progress, not "stuck"
+        if self._spin_left <= 0.0:
+            self._spin_left = 0.0
+            return None
+        return self._wheels(0.0, self._spin_dir * SPIN_RATE)
 
     def _unreachable(self):
         """True when the current goal has not got closer for GOAL_PATIENCE steps (blocked, oscillating...)."""
