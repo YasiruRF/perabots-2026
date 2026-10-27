@@ -6,7 +6,9 @@ majority-colour LED and stop. Must not rely on the maze layout.
 
 Exploration is navigator.Explorer (flood-fill planning over the SLAM map, with a memory of ground
 already driven so it prefers new paths). On top of that this module handles coloured tiles:
-  camera sights a tile  -> it becomes the explorer's target (flagged as 'seen')
+  camera sights a tile  -> flagged as 'seen'. A near tile (or one with no unexplored path closer than it)
+                           becomes the explorer's target; for a far tile, unexplored paths that are closer
+                           than the tile are explored first
   floor sensor on tile  -> centre mode: creep until the robot centre is over the tile centre
   centred               -> mark (count + flag), pause, turn around, carry on exploring
 Red floor far from the entrance is flagged as the end marker, but it is NOT visited while tiles are
@@ -21,7 +23,7 @@ import perception
 import vision
 from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST, TILE_CAM_RANGE,
                     TILE_MIN_COLUMNS, TILE_MARK_STEPS, V_CENTRE, V_MAZE)
-from navigator import Explorer
+from navigator import Explorer, K_CENTRE_MAZE
 from slam import wrap
 
 REVISIT_COST = 1.5          # extra path cost for ground already driven (prefer new paths)
@@ -34,6 +36,8 @@ K_HEADING, K_LATERAL = 2.0, 6.0
 SIDE_VALID_MM = 300         # side readings beyond this are openings, not walls: ignore for centring
 RED_FLAG_RANGE = 0.5        # m, only camera red this close is accurate enough to flag
 RED_MERGE = 0.3             # m
+TILE_NEAR_DIST = 0.30       # m, a sighted tile this close is visited at once (nothing is worth detouring for)
+CHASE_STEPS = 300           # steps chasing one sighted tile before it is dropped (the camera re-adds it if real)
 GIVE_UP_STEPS = 400         # steps spent chasing sighted tiles after exploring before we stop insisting
 
 
@@ -41,12 +45,14 @@ class Maze:
     def __init__(self):
         self.blue_tiles = 0
         self.green_tiles = 0
-        self.explorer = Explorer('section2', camera='maze', v_max=V_MAZE, revisit_cost=REVISIT_COST, inspect=True)
+        self.explorer = Explorer('section2', camera='maze', v_max=V_MAZE, revisit_cost=REVISIT_COST, inspect=True,
+                                 centre_gain=K_CENTRE_MAZE)
         self._tiles = []            # [x, y, colour] of tiles marked (robot was centred on them)
         self._seen = []             # [x, y, colour] tiles sighted by the camera but not yet marked
         self._red = None            # [x, y, n] end-marker flag
         self._unknown_floor = 0
-        self._target_age = 0
+        self._chase = None          # the sighted tile we have committed to visiting
+        self._chase_steps = 0
         self._last_color, self._streak = None, 0
         self._mode = 'explore'      # 'explore' -> 'centre' -> 'mark' -> 'turn' -> 'explore'; 'to_end' -> 'centre' -> 'done'
         self._explored_steps = 0
@@ -118,11 +124,10 @@ class Maze:
 
     # ---- tile sighting (camera) -------------------------------------------
     def _see_tiles(self):
-        """Camera: tiles seen in enough columns are flagged and become the explorer's target."""
+        """Camera: tiles seen in enough columns are flagged; then pick which one (if any) to drive to."""
         groups = {}
         for x, y, d, color in self.explorer.tiles_seen:
             groups.setdefault(color, []).append((x, y, d))
-        far = None
         for color, pts in groups.items():
             if len(pts) < TILE_MIN_COLUMNS:
                 continue
@@ -131,14 +136,35 @@ class Maze:
                 continue
             if not any(t[2] == color and math.hypot(x - t[0], y - t[1]) < 2 * TILE_MERGE_DIST for t in self._seen):
                 self._seen.append([x, y, color])
-            if far is None or d < far[2]:
-                far = (x, y, d)
-        if far and self._mode == 'explore':
-            self.explorer.target, self._target_age = far[:2], 0
-        elif self._mode == 'explore':
-            self._target_age += 1
-            if self._target_age > 30:
-                self.explorer.target = None
+        if self._mode == 'explore':
+            self._choose_tile_target()
+
+    def _choose_tile_target(self):
+        """Visit a sighted tile now, or first explore the unexplored paths that are closer than it.
+
+        Once committed to a tile we keep going (the explorer's goal is then the tile itself, so the
+        frontier test below is only meaningful while no target is set).
+        """
+        ex, s = self.explorer, self.explorer.slam
+        if self._chase is not None and self._chase not in self._seen:
+            self._chase = None                              # marked (or dropped): free to choose again
+        if self._chase is None:
+            if not self._seen:
+                ex.target = None
+                return
+            tile = min(self._seen, key=lambda t: math.hypot(t[0] - s.x, t[1] - s.y))
+            dt = math.hypot(tile[0] - s.x, tile[1] - s.y)
+            if dt > TILE_NEAR_DIST and ex.goal is not None and ex.target is None:
+                gx, gy = s.center(ex.goal)
+                if math.hypot(gx - s.x, gy - s.y) < dt:
+                    return                                  # a closer unexplored path: explore it first
+            self._chase, self._chase_steps = tile, 0
+        self._chase_steps += 1
+        if self._chase_steps > CHASE_STEPS:
+            self._seen.remove(self._chase)
+            self._chase, ex.target = None, None
+            return
+        ex.target = (self._chase[0], self._chase[1])
 
     # ---- red end marker flag ----------------------------------------------
     def _flag_red(self, color):
@@ -205,7 +231,7 @@ class Maze:
         if abs(err) < TURN_DONE:
             self._mode = 'explore'
             self.explorer.goal, self.explorer.path = None, []
-            self.explorer.target = None
+            self.explorer.target, self._chase = None, None
             return explorer_cmd
         return self.explorer._wheels(0.0, TURN_RATE if err > 0 else -TURN_RATE)
 

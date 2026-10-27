@@ -51,6 +51,10 @@ SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wa
 K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
 K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
 K_CENTRE = 3.0                # rad/s per metre of left/right imbalance between two close walls
+K_CENTRE_MAZE = 14.0          # same, Section 2 corridors (23.8 cm wide: a 1 cm offset should be corrected firmly)
+CENTRE_MAX_ERR = 0.5          # rad, centring only while the path ahead is roughly straight (not while turning at a junction)
+CENTRE_DEADBAND_MM = 3.0      # left/right difference below this is sensor noise
+CENTRE_W = 1.2                # rad/s, cap on the centring correction
 CENTRE_MAX_MM = 250.0         # both side walls must be closer than this to centre between them
 LOOKAHEAD_PER_MS = 0.35       # extra pursuit lookahead (m) per m/s of speed
 PURSUIT_HALF_WIDTH = 0.045    # m, clearance checked either side of the line to the pursuit point
@@ -188,13 +192,14 @@ def _trace(parent, goal, start):
 
 class Explorer:
     def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False,
-                 greedy=False, scan_at_decisions=False, away_from_start=False):
+                 greedy=False, scan_at_decisions=False, away_from_start=False, centre_gain=K_CENTRE):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
+        self.centre_gain = centre_gain   # rad/s per metre of left/right imbalance when between two walls
         self.away_from_start = away_from_start   # Section 1: prefer frontiers far from the start pose
         self.greedy = greedy          # Section 1: favour unknown space, abandon goals that make no progress
         self._watch = (None, 0.0, 0)  # goal, best remaining path length (m), step when it last improved
@@ -574,8 +579,11 @@ class Explorer:
         if r.right < safe:
             w += K_SIDE * (safe - r.right) / safe
         w += self._steer_away(r)                                     # something in the swept path: steer away
-        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM:       # between two walls: stay in the middle
-            w += K_CENTRE * (r.left - r.right) / 1000.0
+        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM and abs(err) < CENTRE_MAX_ERR and v > 0.0:
+            imbalance = r.left - r.right                             # between two walls: stay in the middle
+            if abs(imbalance) > CENTRE_DEADBAND_MM:
+                corr = self.centre_gain * imbalance / 1000.0         # more room on the left -> steer left
+                w += max(-CENTRE_W, min(CENTRE_W, corr))
         if ahead < STOP_MM:                                           # about to touch: stop and turn to the open side
             v = 0.0
             if abs(w) < 1.0:
