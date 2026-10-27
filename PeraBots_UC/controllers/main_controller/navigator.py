@@ -50,6 +50,11 @@ PROXIMITY_MM = 300.0          # steering away from something in the path fades o
 SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wanted: base + per m/s, capped
 K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
 K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
+SPIN_ON, SPIN_OFF = 0.25, 0.06    # rad of heading error that starts / ends an in-place spin
+W_MIN = 1.0                   # rad/s, slowest spin (below this the car does not move)
+K_STRAIGHT = 1.0              # rad/s per rad of heading error while driving straight
+SIDE_MM = 55                  # a side wall closer than this pushes the heading away from it
+BIAS_MAX, BIAS_LOOK = 0.2, 0.15
 K_CENTRE = 3.0                # rad/s per metre of left/right imbalance between two close walls
 K_CENTRE_MAZE = 14.0          # same, Section 2 corridors (23.8 cm wide: a 1 cm offset should be corrected firmly)
 CENTRE_MAX_ERR = 0.5          # rad, centring only while the path ahead is roughly straight (not while turning at a junction)
@@ -212,6 +217,7 @@ class Explorer:
         self.approach = False         # owner asks for a straight final run onto self.target
         self.approach_failed = False
         self._creep = 0
+        self._spinning = False
         self.scan_at_decisions = scan_at_decisions   # Section 1: spin 360 degrees when picking a new goal
         self._spin_left = 0.0
         self._spin_prev = 0.0
@@ -484,18 +490,8 @@ class Explorer:
         else:
             self._creep = 0
             err = wrap(math.atan2(dy, dx) - s.theta)
-            v = 0.0 if abs(err) > 0.6 else APPROACH_SPEED * (1.0 - 0.5 * abs(err) / 0.6)
-        w = max(-W_MAX, min(W_MAX, K_TURN * err))
-        v = min(v, self._speed_cap(r))
-        w += self._steer_away(r)
-        if self._ahead_mm(r) < STOP_MM:
-            v = 0.0
-        if r.left < 35:
-            w -= 1.0
-        if r.right < 35:
-            w += 1.0
-        w = max(-W_MAX, min(W_MAX, w))
-        return self._wheels(v, w)
+            v = APPROACH_SPEED
+        return self._aim(r, err, v)
 
     # ---- path following -----------------------------------------------
     @staticmethod
@@ -572,29 +568,28 @@ class Explorer:
         if not self.path:
             vmax = min(vmax, CREEP_SPEED)
         tx, ty = self._pursuit_point(vmax)
-        err = wrap(math.atan2(ty - s.y, tx - s.x) - s.theta)
-        w = max(-W_MAX, min(W_MAX, K_TURN * err))
-        v = 0.0 if abs(err) > TURN_IN_PLACE else vmax * max(0.25, 1.0 - 0.5 * abs(err) / TURN_IN_PLACE)
+        return self._aim(r, wrap(math.atan2(ty - s.y, tx - s.x) - s.theta) + self._wall_bias(r), vmax)
 
-        ahead = self._ahead_mm(r)
-        v = min(v, self._speed_cap(r))
-        safe = min(SIDE_MAX_MM, SIDE_BASE_MM + SIDE_PER_MS * v)      # wanted side clearance grows with speed
-        if r.left < safe:
-            w -= K_SIDE * (safe - r.left) / safe
-        if r.right < safe:
-            w += K_SIDE * (safe - r.right) / safe
-        w += self._steer_away(r)                                     # something in the swept path: steer away
-        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM and abs(err) < CENTRE_MAX_ERR and v > 0.0:
-            imbalance = r.left - r.right                             # between two walls: stay in the middle
-            if abs(imbalance) > CENTRE_DEADBAND_MM:
-                corr = self.centre_gain * imbalance / 1000.0         # more room on the left -> steer left
-                w += max(-CENTRE_W, min(CENTRE_W, corr))
-        if ahead < STOP_MM:                                           # about to touch: stop and turn to the open side
-            v = 0.0
-            if abs(w) < 1.0:
-                w = 1.5 if (r.left + r.front_left) >= (r.right + r.front_right) else -1.5
-        w = max(-W_MAX, min(W_MAX, w))
-        return self._wheels(v, w)
+    def _wall_bias(self, r):
+        """Heading correction (rad, +ve = left) that keeps the car in the middle of a corridor / off a close wall."""
+        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM:
+            return max(-BIAS_MAX, min(BIAS_MAX, math.atan2((r.left - r.right) / 2000.0, BIAS_LOOK)))
+        if r.left < SIDE_MM:
+            return -BIAS_MAX
+        if r.right < SIDE_MM:
+            return BIAS_MAX
+        return 0.0
+
+    def _aim(self, r, err, vmax):
+        """The car barely turns on arcs but spins reliably in place: spin when badly aimed, else go straight."""
+        if abs(err) > SPIN_ON or (self._spinning and abs(err) > SPIN_OFF):
+            self._spinning = True
+            w = max(-W_MAX, min(W_MAX, K_TURN * err))
+            return self._wheels(0.0, math.copysign(max(abs(w), W_MIN), err))
+        self._spinning = False
+        if self._ahead_mm(r) < STOP_MM:                   # about to touch: turn to the open side
+            return self._wheels(0.0, 1.5 if (r.left + r.front_left) >= (r.right + r.front_right) else -1.5)
+        return self._wheels(min(vmax, self._speed_cap(r)), K_STRAIGHT * err)
 
     @staticmethod
     def _wheels(v, w):
