@@ -3,22 +3,54 @@
 Rulebook: 9x4 maze of 25 cm cells, blue/green tiles at some dead ends.
 Explore, count tiles, go to the end cell, then within 3 s light the
 majority-colour LED and stop. Must not rely on the maze layout.
+
+Exploration is navigator.Explorer (flood-fill planning over the SLAM map, with a memory of ground
+already driven so it prefers new paths). On top of that this module handles coloured tiles:
+  camera sights a tile  -> it becomes the explorer's target (flagged as 'seen')
+  floor sensor on tile  -> centre mode: creep until the robot centre is over the tile centre
+  centred               -> mark (count + flag), pause, turn around, carry on exploring
+Red floor far from the entrance is flagged as the end marker (not acted on yet).
+LEDs are NOT touched here: the rulebook allows them only for the final majority indication.
 """
 
 import math
 
 import perception
-from config import COLOR_SENSOR_X, TILE_MERGE_DIST
+import vision
+from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST, TILE_CAM_RANGE,
+                    TILE_MIN_COLUMNS, TILE_MARK_STEPS, V_CENTRE, V_MAZE)
 from navigator import Explorer
+from slam import wrap
+
+REVISIT_COST = 1.5          # extra path cost for ground already driven (prefer new paths)
+CENTRE_DIST = TILE_SIZE / 2 + COLOR_SENSOR_X   # sensor first sees the tile edge: axle must travel this far
+LOST_STEPS = 3              # steps without tile colour under the sensor before giving up centring
+FRONT_STOP_MM = 45          # a wall this close ends centring early (dead-end tile)
+TURN_RATE = 2.0             # rad/s while turning around on the tile
+TURN_DONE = 0.08            # rad
+K_HEADING, K_LATERAL = 2.0, 6.0
+SIDE_VALID_MM = 300         # side readings beyond this are openings, not walls: ignore for centring
+RED_FLAG_RANGE = 0.5        # m, only camera red this close is accurate enough to flag
+RED_MERGE = 0.3             # m
 
 
 class Maze:
     def __init__(self):
         self.blue_tiles = 0
         self.green_tiles = 0
-        self.explorer = Explorer('section2')
-        self._tiles = []            # (x, y) of every coloured tile already counted
+        self.explorer = Explorer('section2', camera='maze', v_max=V_MAZE, revisit_cost=REVISIT_COST)
+        self._tiles = []            # [x, y, colour] of tiles marked (robot was centred on them)
+        self._seen = []             # [x, y, colour] tiles sighted by the camera but not yet marked
+        self._red = None            # [x, y, n] end-marker flag
+        self._unknown_floor = 0
+        self._target_age = 0
         self._last_color, self._streak = None, 0
+        self._mode = 'explore'      # 'explore' -> 'centre' -> 'mark' -> 'turn' -> 'explore'
+        self._entry = (0.0, 0.0, 0.0)   # x, y, heading when the sensor first touched the tile
+        self._tile_color = None
+        self._lost = 0
+        self._mark_left = 0
+        self._turn_goal = 0.0
 
     def step(self, r):
         """Called every control step with hardware.Readings.
@@ -27,24 +59,131 @@ class Maze:
         robot is fully inside the end cell.
         """
         left, right, _status = self.explorer.step(r)   # _status == 'explored' when no frontier is left
-        self._count_tile(r)
-        self.explorer.info.update(floor=self._last_color, blue=self.blue_tiles, green=self.green_tiles)
-        # TODO: go to the end cell once exploration is done (finished=True); not implemented yet
-        return left, right, False
-
-    def _count_tile(self, r):
-        """Count a blue/green tile once (2 consecutive readings, merged by position)."""
         color = perception.floor_color(r.floor_rgb)
         self._streak = self._streak + 1 if color == self._last_color else 1
         self._last_color = color
+        if color == 'unknown':
+            self._unknown_floor += 1
+        self._flag_red(color)
+        self._see_tiles()
+        if self._mode == 'explore':
+            self._maybe_start_centring(color)
+        if self._mode != 'explore':
+            left, right = self._tile_command(r, color, (left, right))
+        self._publish_flags()
+        self.explorer.info.update(floor=color, mode=self._mode, blue=self.blue_tiles, green=self.green_tiles,
+                                  seen=len(self._seen), tiles_in_view=len(self.explorer.tiles_seen),
+                                  unknown_floor=self._unknown_floor, end_flag='yes' if self._red else 'no')
+        # TODO: go to the end cell once exploration is done (finished=True); not implemented yet
+        return left, right, False
+
+    # ---- helpers ---------------------------------------------------------
+    def _sensor_point(self):
+        s = self.explorer.slam
+        return s.x + COLOR_SENSOR_X * math.cos(s.theta), s.y + COLOR_SENSOR_X * math.sin(s.theta)
+
+    def _on_marked_tile(self, x, y, color=None):
+        return any((color is None or t[2] == color) and math.hypot(x - t[0], y - t[1]) < TILE_MERGE_DIST
+                   for t in self._tiles)
+
+    def _publish_flags(self):
+        flags = [(t[0], t[1], t[2]) for t in self._tiles] + [(t[0], t[1], t[2] + '?') for t in self._seen]
+        if self._red:
+            flags.append((self._red[0], self._red[1], 'red'))
+        self.explorer.flags = flags
+
+    # ---- tile sighting (camera) -------------------------------------------
+    def _see_tiles(self):
+        """Camera: tiles seen in enough columns are flagged and become the explorer's target."""
+        groups = {}
+        for x, y, d, color in self.explorer.tiles_seen:
+            groups.setdefault(color, []).append((x, y, d))
+        far = None
+        for color, pts in groups.items():
+            if len(pts) < TILE_MIN_COLUMNS:
+                continue
+            x, y, d = min(pts, key=lambda p: p[2])        # nearest visible edge of the tile
+            if self._on_marked_tile(x, y, color):
+                continue
+            if not any(t[2] == color and math.hypot(x - t[0], y - t[1]) < 2 * TILE_MERGE_DIST for t in self._seen):
+                self._seen.append([x, y, color])
+            if far is None or d < far[2]:
+                far = (x, y, d)
+        if far and self._mode == 'explore':
+            self.explorer.target, self._target_age = far[:2], 0
+        elif self._mode == 'explore':
+            self._target_age += 1
+            if self._target_age > 30:
+                self.explorer.target = None
+
+    # ---- red end marker flag ----------------------------------------------
+    def _flag_red(self, color):
+        s = self.explorer.slam
+        pts = []
+        for x, y, d in self.explorer.red_points:
+            if d <= RED_FLAG_RANGE and math.hypot(x, y) > START_ZONE_CLEAR + 1.5 * vision.range_error(d):
+                pts.append((x, y))
+        if color == 'red' and self._streak >= 2 and math.hypot(s.x, s.y) > START_ZONE_CLEAR:
+            pts.append(self._sensor_point())
+        for x, y in pts:
+            if self._red is None:
+                self._red = [x, y, 1]
+            elif math.hypot(x - self._red[0], y - self._red[1]) < RED_MERGE:
+                self._red[2] += 1
+                self._red[0] += (x - self._red[0]) / self._red[2]
+                self._red[1] += (y - self._red[1]) / self._red[2]
+
+    # ---- centre / mark / turn --------------------------------------------
+    def _maybe_start_centring(self, color):
         if color not in ('blue', 'green') or self._streak < 2:
             return
+        x, y = self._sensor_point()
+        if self._on_marked_tile(x, y):
+            return                                        # already marked: just drive over it
         s = self.explorer.slam
-        x = s.x + COLOR_SENSOR_X * math.cos(s.theta)
-        y = s.y + COLOR_SENSOR_X * math.sin(s.theta)
-        if any(math.hypot(x - tx, y - ty) < TILE_MERGE_DIST for tx, ty in self._tiles):
+        self._mode, self._tile_color, self._lost = 'centre', color, 0
+        self._entry = (s.x, s.y, s.theta)
+        self.explorer.target = None
+
+    def _tile_command(self, r, color, explorer_cmd):
+        s = self.explorer.slam
+        if self._mode == 'centre':
+            self._lost = self._lost + 1 if color not in ('blue', 'green') else 0
+            if self._lost >= LOST_STEPS:                   # grazed the tile edge: not on it, resume
+                self._mode = 'explore'
+                return explorer_cmd
+            ex, ey, eth = self._entry
+            if math.hypot(s.x - ex, s.y - ey) >= CENTRE_DIST or r.front < FRONT_STOP_MM:
+                self._mode, self._mark_left = 'mark', TILE_MARK_STEPS
+                self._mark_tile()
+                return 0.0, 0.0
+            lat = 0.0
+            if r.left < SIDE_VALID_MM and r.right < SIDE_VALID_MM:
+                lat = (r.left - r.right) / 1000.0          # more room on the left -> steer left
+            w = K_HEADING * wrap(eth - s.theta) + K_LATERAL * lat
+            return self.explorer._wheels(V_CENTRE, w)
+        if self._mode == 'mark':
+            self._mark_left -= 1
+            if self._mark_left <= 0:
+                self._mode = 'turn'
+                self._turn_goal = wrap(self._entry[2] + math.pi)
+            return 0.0, 0.0
+        err = wrap(self._turn_goal - s.theta)              # 'turn': face back the way we came
+        if abs(err) < TURN_DONE:
+            self._mode = 'explore'
+            self.explorer.goal, self.explorer.path = None, []
+            self.explorer.target = None
+            return explorer_cmd
+        return self.explorer._wheels(0.0, TURN_RATE if err > 0 else -TURN_RATE)
+
+    def _mark_tile(self):
+        """Robot centre is over the tile centre: count it once and flag it."""
+        s = self.explorer.slam
+        color = self._tile_color
+        if self._on_marked_tile(s.x, s.y, color):
             return
-        self._tiles.append((x, y))
+        self._tiles.append([s.x, s.y, color])
+        self._seen = [t for t in self._seen if not (t[2] == color and math.hypot(s.x - t[0], s.y - t[1]) < 2 * TILE_MERGE_DIST)]
         if color == 'blue':
             self.blue_tiles += 1
         else:

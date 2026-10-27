@@ -13,6 +13,9 @@ L_MIN, L_MAX = -2.0, 4.0
 OCC_T, FREE_T = 0.5, -0.05      # above OCC_T = occupied, at/below FREE_T = free, else unknown
 HIT_MARGIN = 5                  # mm below DS_MAX still counted as a hit
 MAX_TILT = 0.15                 # rad, skip mapping while pitched/rolled
+VISIT_RADIUS = 0.05             # m around the axle marked as travelled
+VISIT_DISC = [(dx, dy) for dx in range(-3, 4) for dy in range(-3, 4)
+              if math.hypot(dx, dy) * GRID_RES <= VISIT_RADIUS]
 
 
 def wrap(a):
@@ -24,6 +27,7 @@ class Slam:
         self.x = self.y = self.theta = 0.0
         self.grid = {}
         self.cam = {}                   # camera-seen obstacle cells -> step last seen (soft hints)
+        self.visits = set()             # grid cells the robot body has covered (path memory)
         self._yaw0 = self._wl = self._wr = None
 
     # ---- update -------------------------------------------------------
@@ -39,6 +43,7 @@ class Slam:
         self.x += d * math.cos(mid)
         self.y += d * math.sin(mid)
         self.theta = theta
+        self._visit()
         if abs(r.roll) < MAX_TILT and abs(r.pitch) < MAX_TILT:
             self._map(r)
 
@@ -57,6 +62,11 @@ class Slam:
                 self._add(cell, L_FREE)
                 self.cam.pop(cell, None)
             self._add(cells[-1], L_OCC if hit else L_FREE)
+
+    def _visit(self):
+        i, j = self.cell(self.x, self.y)
+        for dx, dy in VISIT_DISC:
+            self.visits.add((i + dx, j + dy))
 
     def _add(self, cell, delta):
         self.grid[cell] = max(L_MIN, min(L_MAX, self.grid.get(cell, 0.0) + delta))

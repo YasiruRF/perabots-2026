@@ -13,13 +13,13 @@ import math
 
 import perception
 import vision
-from config import START_ZONE_CLEAR
+from config import START_ZONE_CLEAR, V_MAX, V_TARGET
 from navigator import Explorer
 
 
 class ObstacleCourse:
     def __init__(self):
-        self.explorer = Explorer('section1', camera=True)
+        self.explorer = Explorer('section1', camera='floor', v_max=V_MAX, v_boost=V_TARGET, retry=True)
         self._red_seen = 0
         self._target_age = 0
 

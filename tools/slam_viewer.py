@@ -120,6 +120,16 @@ class Viewer:
         if len(s['path']) > 1:
             c.create_line(*[v for p in s['path'] for v in (self.sx(p[0]), self.sy(p[1]))],
                           fill='#1f5fd6', width=2)
+        for x, y, kind in s.get('flags', []):                         # marked tiles / sighted tiles / red end marker
+            col = {'blue': '#2050ff', 'green': '#10b010', 'red': '#d01010'}.get(kind.rstrip('?'), '#ff00ff')
+            half = 0.125 * self.scale
+            px, py = self.sx(x), self.sy(y)
+            c.create_rectangle(px - half, py - half, px + half, py + half, outline=col, width=3,
+                               dash=(4, 3) if kind.endswith('?') else None)
+            c.create_text(px, py, text=kind, fill=col, font=('monospace', 9, 'bold'))
+        for i, j in s.get('visits', []):
+            c.create_rectangle(self.sx(i * res), self.sy(j * res), self.sx((i + 1) * res), self.sy((j + 1) * res),
+                               fill='#d8e8ff', outline='')
         for x, y in s.get('blacklist', []):
             self.cross(x, y, '#666666')
         if s['goal']:
@@ -146,7 +156,7 @@ class Viewer:
         c, Z = self.cam_canvas, 4
         c.delete('all')
         if not cam:
-            self.cam_label.config(text='no camera data (camera analysis is only on in Section 1)')
+            self.cam_label.config(text='no camera data')
             return
         self.cam_photo = tk.PhotoImage(data=base64.b64decode(cam['ppm'])).zoom(Z, Z)
         c.create_image(0, 0, image=self.cam_photo, anchor='nw')
@@ -155,19 +165,22 @@ class Viewer:
             c.create_line(u * Z + 2, 0, u * Z + 2, 8, fill='#00e0e0')
         c.create_line(0, cam['horizon'] * Z, w, cam['horizon'] * Z, fill='#4080ff', dash=(4, 4))
         c.create_line(0, cam['row_min'] * Z, w, cam['row_min'] * Z, fill='#e0e000', dash=(2, 4))
-        n_obs = n_red = 0
+        n_obs = n_red = n_tile = 0
         for u, v, kind in cam['marks']:
             x, y = u * Z + 2, v * Z + 2
             if kind == 'o':                                             # dark pixel = obstacle base
                 n_obs += 1
                 c.create_line(x, h, x, y, fill='#40ff40')              # green = floor seen up to here
                 c.create_rectangle(x - 4, y - 4, x + 4, y + 4, outline='#ff40ff', width=2)
-            else:                                                       # red floor
+            elif kind == 'r':                                           # red floor
                 n_red += 1
                 c.create_oval(x - 4, y - 4, x + 4, y + 4, outline='#ff2020', width=2)
-        self.cam_label.config(text=f"magenta box = obstacle base (dark), red ring = red floor, green = free floor\n"
+            else:                                                       # blue / green tile
+                n_tile += 1
+                c.create_oval(x - 4, y - 4, x + 4, y + 4, outline='#3070ff' if kind == 'b' else '#20e020', width=3)
+        self.cam_label.config(text=f"magenta box = obstacle base (dark), red ring = red floor, blue/green ring = tile, green line = free floor\n"
                                    f"cyan ticks = scanned columns, blue = horizon, yellow = nearest-to-horizon row used\n"
-                                   f"obstacle columns: {n_obs}   red columns: {n_red}")
+                                   f"obstacle columns: {n_obs}   red columns: {n_red}   tile columns: {n_tile}")
 
     def cross(self, x, y, color):
         px, py = self.sx(x), self.sy(y)
