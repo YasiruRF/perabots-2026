@@ -8,8 +8,7 @@ import heapq
 import math
 
 import vision
-from debug_view import DebugView, encode_image
-from config import (CAM_W, CAM_H, AXLE_LENGTH, WHEEL_RADIUS, MAX_SPEED, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS,
+from config import (AXLE_LENGTH, WHEEL_RADIUS, MAX_SPEED, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS,
                     V_MAX, SENSOR_POSES, DS_MAX)
 from slam import Slam, wrap
 
@@ -42,27 +41,14 @@ PAD_CELLS = 6                 # search margin around the known map
 
 K_TURN = 4.0                  # rad/s per rad of heading error
 W_MAX = 3.0                   # rad/s body turn rate limit
-TURN_IN_PLACE = 1.0           # rad of heading error above which we stop and rotate
 STOP_MM = 70                  # something this close ahead (gap in front of the robot): stop
 BRAKE_MM_PER_MS = 900.0       # clear space needed per m/s of speed (beyond STOP_MM): speed <= (ahead-STOP)/this
 PATH_HALF = 0.065             # m, half-width of the swept path (robot half-width 0.045 + 2 cm), from the axle line
 FRONT_EDGE = 0.026            # m ahead of the axle: front of the robot including its sensors
 FORWARD_BEAMS = [p for p in SENSOR_POSES if abs(p[3]) < 1.0]   # the forward fan (not the +-90 degree side beams)
-PROXIMITY_MM = 300.0          # steering away from something in the path fades out beyond this gap
-SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wanted: base + per m/s, capped
-K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
-K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
 SPIN_ON, SPIN_OFF = 0.22, 0.08    # rad of heading error that starts / ends an in-place spin
 W_MIN = 2.0                   # rad/s, slowest spin (below this the car does not move)
 K_STRAIGHT = 1.0              # rad/s per rad of heading error while driving straight
-SIDE_MM = 55                  # a side wall closer than this pushes the heading away from it
-BIAS_MAX, BIAS_LOOK = 0.2, 0.15
-K_CENTRE = 3.0                # rad/s per metre of left/right imbalance between two close walls
-K_CENTRE_MAZE = 14.0          # same, Section 2 corridors (23.8 cm wide: a 1 cm offset should be corrected firmly)
-CENTRE_MAX_ERR = 0.5          # rad, centring only while the path ahead is roughly straight (not while turning at a junction)
-CENTRE_DEADBAND_MM = 3.0      # left/right difference below this is sensor noise
-CENTRE_W = 1.2                # rad/s, cap on the centring correction
-CENTRE_MAX_MM = 250.0         # both side walls must be closer than this to centre between them
 LOOKAHEAD_PER_MS = 0.35       # extra pursuit lookahead (m) per m/s of speed
 PURSUIT_HALF_WIDTH = 0.06     # m, clearance checked either side of the line to the pursuit point
 STICKY_RADIUS = 0.5           # m around the previous goal that still counts as "the same direction"
@@ -209,16 +195,14 @@ def _trace(parent, goal, start):
 
 
 class Explorer:
-    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, max_retries=None, inspect=False,
-                 greedy=False, scan_at_decisions=False, away=0.0, centre_gain=K_CENTRE, back_x=None, visit_radius=0.05):
-        self.name = name
+    def __init__(self, camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, max_retries=None, inspect=False,
+                 greedy=False, scan_at_decisions=False, away=0.0, back_x=None, visit_radius=0.05):
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
         self.max_retries = max_retries
-        self.centre_gain = centre_gain   # rad/s per metre of left/right imbalance when between two walls
         self.back_x = back_x         # never plan through ground further back than this (start frame x): that is outside the course
         self.away = away   # >0: prefer frontiers far from the start pose, <0: near the start first
         self.greedy = greedy          # Section 1: favour unknown space, abandon goals that make no progress
@@ -235,17 +219,12 @@ class Explorer:
         self._last_scan_xy = (0.0, 0.0)
         self._last_goal_xy = None
         self._nogoal = 0
-        self.flags = []               # [(x, y, kind)] things the owner wants drawn in the viewer
         self.v_boost = v_boost or v_max   # speed while driving to a camera target
         self.tiles_seen = []          # [(x, y, d, colour)] blue/green tile pixels seen this step
         self.red_points = []          # [(x, y, d)] red floor seen this step
-        self.cam_marks = []           # [(u, v, kind)] detections in image pixels
-        self.cmd = (0.0, 0.0)
         self.target = None            # (x, y) the owner wants us to drive to instead of exploring
         self.target_ignore = 0
         self._planned_target = None
-        self.info = {}                # free-form key/values the owner wants shown in the viewer
-        self.debug = DebugView()
         self.status = 'explore'
         self.slam = Slam(visit_radius)
         self.goal = None
@@ -260,52 +239,9 @@ class Explorer:
         self._ref = (0.0, 0.0, 0.0, 0)  # x, y, theta, step of the last "made progress" point
 
     def step(self, r):
+        """One control step: returns (left_speed, right_speed, status), status 'explore' | 'explored'."""
         left, right, self.status = self._step(r)
-        self.cmd = (left, right)
-        if self.debug.log_due():
-            self.debug.log(self._log_line(r))
-        if self.debug.due():
-            self.debug.publish(self._snapshot(r))
         return left, right, self.status
-
-    def _log_line(self, r):
-        s, f = self.slam, lambda v: '%.2f' % v
-        cell = lambda c: '(%.2f,%.2f)' % s.center(c) if c else '-'
-        tgt = '(%.2f,%.2f)' % tuple(self.target) if self.target else '-'
-        info = ' '.join('%s=%s' % kv for kv in self.info.items())
-        return ('[%s #%d] %s%s | pose x=%.3f y=%.3f th=%.1fdeg | ds F=%.0f FL=%.0f L=%.0f FR=%.0f R=%.0f L15=%.0f R15=%.0f L30=%.0f R30=%.0f mm | '
-                'rgb=%s yaw=%.1fdeg wheels=(%.2f,%.2f) | goal=%s target=%s path=%d blacklist=%d '
-                'cam_cells=%d red_pts=%d grid=%d occ=%d scan=%.1f | cmd L=%s R=%s | %s' % (
-                    self.name, self.steps, self.status, ' RECOVER' if self.recover_left > 0 else '',
-                    s.x, s.y, math.degrees(s.theta), r.front, r.front_left, r.left, r.front_right, r.right,
-                    r.front_l15, r.front_r15, r.front_l30, r.front_r30,
-                    r.floor_rgb, math.degrees(r.yaw), r.left_wheel, r.right_wheel,
-                    cell(self.goal), tgt, len(self.path), len(self.blacklist),
-                    len(s.cam), len(self.red_points), len(s.grid), len(s.occupied_cells()),
-                    self.scan_total, f(self.cmd[0]), f(self.cmd[1]), info))
-
-    def _snapshot(self, r):
-        s = self.slam
-        cell = lambda c: [round(v, 3) for v in s.center(c)]
-        return {
-            'name': self.name, 'res': GRID_RES, 'status': self.status, 'steps': self.steps,
-            'recovering': self.recover_left > 0, 'info': self.info,
-            'pose': [s.x, s.y, s.theta],
-            'occ': [list(c) for c, v in s.grid.items() if s.is_occupied(c)],
-            'free': [list(c) for c in s.grid if s.is_free(c)],
-            'path': [cell(c) for c in self.path],
-            'goal': cell(self.goal) if self.goal else None,
-            'blacklist': [list(b[:2]) for b in self.blacklist],
-            'target': list(self.target) if self.target else None,
-            'red_floor': [[p[0], p[1]] for p in self.red_points],
-            'cam_obstacles': [cell(c) for c in s.cam],
-            'camera': {'w': CAM_W, 'h': CAM_H, 'ppm': encode_image(r.camera_image, CAM_W, CAM_H),
-                       'marks': self.cam_marks, 'col_step': vision.COL_STEP, 'row_min': vision.ROW_MIN,
-                       'horizon': vision.CY} if self.camera and r.camera_image else None,
-            'cmd': list(self.cmd),
-            'flags': [list(f) for f in self.flags],
-            'visits': [list(c) for c in s.visits] if self.revisit_cost else [],
-        }
 
     def _step(self, r):
         s = self.slam
@@ -352,13 +288,10 @@ class Explorer:
     # ---- planning -----------------------------------------------------
     def _see(self, r):
         s = self.slam
-        obstacles, cleared, red, self.cam_marks, self.tiles_seen = vision.process(
+        obstacles, cleared, red, self.tiles_seen = vision.process(
             r.camera_image, s.x, s.y, s.theta, self.camera)
         for p in cleared:
-            if self.camera == 'maze':
-                s.inspected.add(s.cell(*p))
-            else:
-                s.cam.pop(s.cell(*p), None)
+            s.cam.pop(s.cell(*p), None)
         for p in obstacles:
             s.cam[s.cell(*p)] = self.steps
         if self.steps % 10 == 0:
@@ -534,19 +467,6 @@ class Explorer:
     def _ahead_mm(cls, r):
         """Free distance (mm) to the nearest thing inside the swept path (DS_MAX if nothing)."""
         return min([gap for gap, _ in cls._hits_ahead(r)] + [DS_MAX])
-
-    @classmethod
-    def _steer_away(cls, r):
-        """Turn rate (rad/s, +ve = left) that steers away from things in the swept path, stronger when closer."""
-        left = right = 0.0
-        for gap, py in cls._hits_ahead(r):
-            prox = max(0.0, 1.0 - max(gap, 0.0) / PROXIMITY_MM)
-            push = prox * (PATH_HALF - abs(py)) / PATH_HALF
-            if py > 0.005:
-                left = max(left, push)
-            elif py < -0.005:
-                right = max(right, push)
-        return K_DIAG * (right - left)
 
     def _speed_cap(self, r):
         """Fastest speed (m/s) from which we can still stop before what is ahead."""

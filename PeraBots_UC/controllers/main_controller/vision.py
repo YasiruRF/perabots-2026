@@ -23,8 +23,6 @@ CLEAR_STEP = 0.06             # m between cells cleared along a column that sees
 DARK_MAX = 38                 # all channels below this = black cube/wall (Section 1); lit black reads ~22,
                               # shadowed white floor stays well above this
 WALL_MIN = 55                 # all channels above this = wall (Section 2)
-INSPECT_RANGE = 0.5           # m, floor closer than this counts as inspected (colour reliably seen)
-INSPECT_STEP = 0.02           # m between inspected sample points along a column
 
 
 def range_error(d):
@@ -53,19 +51,17 @@ def _dark_above(img, u, v):
 
 
 def process(img, x, y, theta, mode='floor'):
-    """Return (obstacle_points, cleared_points, red_points, marks, tiles) in the SLAM frame.
+    """Return (obstacle_points, cleared_points, red_points, tiles) in the SLAM frame.
 
     obstacle_points: [(x, y)] bases of dark objects (mode 'floor')
     cleared_points:  [(x, y)] floor seen: mode 'floor' = bare floor (forget stale obstacles),
-                     mode 'maze' = floor whose colour was inspected
     red_points:      [(x, y, d)] red floor, d = forward distance from the camera
-    marks:           [(u, v, kind)] detection pixels for the viewer: 'o' obstacle, 'r' red, 'b'/'g' tile
     tiles:           [(x, y, d, 'blue'|'green')] nearest tile pixel per column (mode 'maze')
     """
     if not img:
-        return [], [], [], [], []
+        return [], [], [], []
     c, s = math.cos(theta), math.sin(theta)
-    obstacles, cleared, red, marks, tiles = [], [], [], [], []
+    obstacles, cleared, red, tiles = [], [], [], []
 
     def world(d, lat):
         px, py = CAM_X + d, d * lat
@@ -97,23 +93,14 @@ def process(img, x, y, theta, mode='floor'):
                 red_d, red_v = d, v
         if hit_d is not None:
             obstacles.append(world(hit_d, lat))
-            marks.append((u, hit_v, 'o'))
         if red_d is not None:
             red.append(world(red_d, lat) + (red_d,))
-            marks.append((u, red_v, 'r'))
         if tile_d is not None:
             tiles.append(world(tile_d, lat) + (tile_d, tile_c))
-            marks.append((u, tile_v, tile_c[0]))
         if mode == 'floor':
             d = 0.1
             end = hit_d if hit_d is not None else OBSTACLE_RANGE
             while d < end - CLEAR_STEP:
                 cleared.append(world(d, lat))
                 d += CLEAR_STEP
-        else:                                         # floor whose colour we have now seen
-            d = 0.12
-            end = min(wall_d - 0.02 if wall_d is not None else INSPECT_RANGE, INSPECT_RANGE)
-            while d < end:
-                cleared.append(world(d, lat))
-                d += INSPECT_STEP
-    return obstacles, cleared, red, marks, tiles
+    return obstacles, cleared, red, tiles

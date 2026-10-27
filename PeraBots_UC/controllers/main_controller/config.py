@@ -48,5 +48,4 @@ CAM_HEIGHT = 0.05       # m above the floor
 
 # --- Section 2 tile handling ---
 V_CENTRE = 0.06          # m/s, creep speed while centring on a tile
-TILE_MARK_STEPS = 8      # control steps stopped on the tile centre ("marking" it)
 V_END = 0.10             # m/s, creep speed while centring on the red end cell
