@@ -142,8 +142,8 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
     def is_frontier(c):
         if not slam.is_free(c) or c in hard or c in camzone:
             return False
-        if inspect and c not in slam.visits and dead_end(c):
-            return not blacklisted(c)                     # a dead end never driven into: go and look (tiles hide there)
+        if inspect and c not in slam.visits and (inspect > 1 or dead_end(c)):
+            return not blacklisted(c)                     # a dead end (or, inspect=2, any floor) never driven over: go and look
         unknown = sum(1 for dx, dy in RING if slam.is_unknown((c[0] + dx, c[1] + dy)))
         return unknown >= min_unknown and not blacklisted(c)
 
@@ -587,16 +587,16 @@ class Explorer:
         tx, ty = self._pursuit_point(vmax)
         return self._aim(r, wrap(math.atan2(ty - s.y, tx - s.x) - s.theta), vmax)
 
-    def _aim(self, r, err, vmax):
+    def _aim(self, r, err, vmax, cap=True):
         """The car barely turns on arcs but spins reliably in place: spin when badly aimed, else go straight."""
         if abs(err) > SPIN_ON or (self._spinning and abs(err) > SPIN_OFF):
             self._spinning = True
             w = max(-W_MAX, min(W_MAX, K_TURN * err))
             return self._wheels(0.0, math.copysign(max(abs(w), W_MIN), err))
         self._spinning = False
-        if self._ahead_mm(r) < STOP_MM:                   # about to touch: turn to the open side
+        if cap and self._ahead_mm(r) < STOP_MM:           # about to touch: turn to the open side
             return self._wheels(0.0, 1.5 if (r.left + r.front_left) >= (r.right + r.front_right) else -1.5)
-        return self._wheels(min(vmax, self._speed_cap(r)), K_STRAIGHT * err)
+        return self._wheels(min(vmax, self._speed_cap(r)) if cap else vmax, K_STRAIGHT * err)
 
     @staticmethod
     def _wheels(v, w):
