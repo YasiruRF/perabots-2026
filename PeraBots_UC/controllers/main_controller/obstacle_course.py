@@ -22,7 +22,7 @@ APPROACH_DIST = 0.5     # m from the red goal at which the straight final run st
 class ObstacleCourse:
     def __init__(self):
         self.explorer = Explorer('section1', camera='floor', v_max=V_MAX, v_boost=V_TARGET, retry=True, greedy=True,
-                                 scan_at_decisions=True)
+                                 scan_at_decisions=True, away_from_start=True)
         self._red_seen = 0
         self._red_goal = None
 

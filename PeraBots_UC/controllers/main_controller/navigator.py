@@ -72,6 +72,7 @@ REACHED = 0.04                # m, target point reached
 CREEP_SPEED = 0.06            # m/s when the path is empty (arrived at the goal cell)
 GAIN_WINDOW = 10              # cells (0.25 m) either side when measuring how unknown a frontier's surroundings are
 GAIN_CANDIDATES = 40          # frontiers (cheapest first) scored for unknown-ness
+AWAY_WEIGHT = 0.5            # m of path cost credited per metre a frontier lies further from the start (Section 1: goal is far away)
 UNKNOWN_WEIGHT = 0.6          # m of path cost a fully unknown surrounding is worth (greedy mode)
 GOAL_PATIENCE = 30            # steps without getting closer to the goal before we declare it unreachable
 MAX_GOAL_SWITCHES = 4         # goals tried in one planning round before giving up for this step
@@ -89,7 +90,7 @@ def _unknown_fraction(slam, c):
 
 
 def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False,
-         unknown_weight=0.0, sticky=None):
+         unknown_weight=0.0, sticky=None, away_weight=0.0):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     This is a flood fill (wavefront) from the robot over the memory map. Occupied cells are blocked;
@@ -162,7 +163,7 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
         def base(c):
             cx, cy = slam.center(c)
             turn = abs(wrap(math.atan2(cy - slam.y, cx - slam.x) - slam.theta))
-            score = dist[c] * GRID_RES + HEADING_WEIGHT * turn
+            score = dist[c] * GRID_RES + HEADING_WEIGHT * turn - away_weight * math.hypot(cx, cy)   # origin = start pose
             if sticky and math.hypot(cx - sticky[0], cy - sticky[1]) < STICKY_RADIUS:
                 score -= STICKY_BONUS                     # keep heading where we were going
             return score
@@ -187,13 +188,14 @@ def _trace(parent, goal, start):
 
 class Explorer:
     def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False,
-                 greedy=False, scan_at_decisions=False):
+                 greedy=False, scan_at_decisions=False, away_from_start=False):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
+        self.away_from_start = away_from_start   # Section 1: prefer frontiers far from the start pose
         self.greedy = greedy          # Section 1: favour unknown space, abandon goals that make no progress
         self._watch = (None, 0.0, 0)  # goal, best remaining path length (m), step when it last improved
         self.inspect = inspect        # also treat floor the camera has not seen yet as something to explore
@@ -370,7 +372,8 @@ class Explorer:
         s = self.slam
         self.goal, self.path = plan(s, self.goal, self.blacklist, target, self.revisit_cost,
                                     FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect,
-                                    UNKNOWN_WEIGHT if self.greedy else 0.0, self._last_goal_xy)
+                                    UNKNOWN_WEIGHT if self.greedy else 0.0, self._last_goal_xy,
+                                    AWAY_WEIGHT if self.away_from_start else 0.0)
         if self.goal is not None:
             self._last_goal_xy = s.center(self.goal)
 
