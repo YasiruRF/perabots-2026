@@ -49,11 +49,14 @@ RECOVER_STEPS = 16
 SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
 TARGET_IGNORE_STEPS = 100     # after getting stuck, ignore the camera target for this long
 TARGET_REPLAN_DIST = 0.10     # m the target may move before we replan immediately
+APPROACH_SPEED = 0.12         # m/s, final straight run onto a camera target
+CREEP_LIMIT = 25              # steps of creeping at the target point before giving up on it
+REACHED = 0.04                # m, target point reached
 CREEP_SPEED = 0.06            # m/s when the path is empty (arrived at the goal cell)
 MAX_RELAX = 2                 # how far the frontier test is relaxed on each retry after "explored"
 
 
-def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN):
+def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     This is a flood fill (wavefront) from the robot over the memory map. Occupied cells are blocked;
@@ -87,6 +90,8 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
     def is_frontier(c):
         if not slam.is_free(c) or c in hard or c in camzone:
             return False
+        if inspect and c not in slam.inspected and c not in slam.visits:
+            return not blacklisted(c)                     # floor never seen: go and look (tiles hide there)
         unknown = sum(1 for dx, dy in RING if slam.is_unknown((c[0] + dx, c[1] + dy)))
         return unknown >= min_unknown and not blacklisted(c)
 
@@ -140,13 +145,17 @@ def _trace(parent, goal, start):
 
 
 class Explorer:
-    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False):
+    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
+        self.inspect = inspect        # also treat floor the camera has not seen yet as something to explore
+        self.approach = False         # owner asks for a straight final run onto self.target
+        self.approach_failed = False
+        self._creep = 0
         self.flags = []               # [(x, y, kind)] things the owner wants drawn in the viewer
         self.v_boost = v_boost or v_max   # speed while driving to a camera target
         self.tiles_seen = []          # [(x, y, d, colour)] blue/green tile pixels seen this step
@@ -232,6 +241,10 @@ class Explorer:
             return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
 
         target = self.target if self.steps >= self.target_ignore else None
+        if self.approach and target is not None and self._line_clear(target):
+            if self._stuck(r):
+                return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+            return (*self._approach(r, target), 'explore')
         moved = (target is None) != (self._planned_target is None) or (
             target and self._planned_target and
             math.hypot(target[0] - self._planned_target[0], target[1] - self._planned_target[1]) > TARGET_REPLAN_DIST)
@@ -253,7 +266,10 @@ class Explorer:
         obstacles, cleared, red, self.cam_marks, self.tiles_seen = vision.process(
             r.camera_image, s.x, s.y, s.theta, self.camera)
         for p in cleared:
-            s.cam.pop(s.cell(*p), None)
+            if self.camera == 'maze':
+                s.inspected.add(s.cell(*p))
+            else:
+                s.cam.pop(s.cell(*p), None)
         for p in obstacles:
             s.cam[s.cell(*p)] = self.steps
         if self.steps % 10 == 0:
@@ -270,7 +286,7 @@ class Explorer:
                 self.blacklist.append((gx, gy))
                 self.goal = None
         self.goal, self.path = plan(s, self.goal, self.blacklist, target, self.revisit_cost,
-                                    FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX))
+                                    FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect)
 
     def _scan(self):
         """No frontier known: rotate in place to look around; give up after a full turn."""
@@ -308,6 +324,44 @@ class Explorer:
         self.recover_left = RECOVER_STEPS
         self._ref = (s.x, s.y, s.theta, self.steps)
         return True
+
+    # ---- final approach -----------------------------------------------
+    def _line_clear(self, target):
+        """No mapped obstacle on the straight line to the target (so a direct run is safe)."""
+        s = self.slam
+        dx, dy = target[0] - s.x, target[1] - s.y
+        n = int(math.hypot(dx, dy) / 0.02) + 1
+        for k in range(n + 1):
+            c = s.cell(s.x + dx * k / n, s.y + dy * k / n)
+            if s.is_occupied(c) or c in s.cam:
+                return False
+        return True
+
+    def _approach(self, r, target):
+        """Drive straight at the target, slowing only for what is right ahead.
+
+        The side/diagonal beams are deliberately not used for slowing: near a narrow doorway they
+        see the walls beside us and would stall the robot just short of the goal.
+        """
+        s = self.slam
+        dx, dy = target[0] - s.x, target[1] - s.y
+        if math.hypot(dx, dy) < REACHED:                  # at the point but not on it yet: creep on
+            self._creep += 1
+            if self._creep > CREEP_LIMIT:
+                self.approach_failed, self.approach = True, False
+                self.target_ignore, self._creep = self.steps + 60, 0
+            err, v = 0.0, CREEP_SPEED
+        else:
+            self._creep = 0
+            err = wrap(math.atan2(dy, dx) - s.theta)
+            v = 0.0 if abs(err) > 0.6 else APPROACH_SPEED * (1.0 - 0.5 * abs(err) / 0.6)
+        w = max(-W_MAX, min(W_MAX, K_TURN * err))
+        v *= max(0.0, min(1.0, (r.front - STOP_MM) / (SLOW_MM - STOP_MM)))
+        if r.left < 35:
+            w -= 1.0
+        if r.right < 35:
+            w += 1.0
+        return self._wheels(v, w)
 
     # ---- path following -----------------------------------------------
     def _follow(self, r):

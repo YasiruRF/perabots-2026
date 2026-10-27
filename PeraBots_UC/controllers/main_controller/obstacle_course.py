@@ -16,12 +16,14 @@ import vision
 from config import START_ZONE_CLEAR, V_MAX, V_TARGET
 from navigator import Explorer
 
+APPROACH_DIST = 0.5     # m from the red goal at which the straight final run starts
+
 
 class ObstacleCourse:
     def __init__(self):
         self.explorer = Explorer('section1', camera='floor', v_max=V_MAX, v_boost=V_TARGET, retry=True)
         self._red_seen = 0
-        self._target_age = 0
+        self._red_goal = None
 
     def step(self, r):
         """Called every control step with hardware.Readings.
@@ -39,20 +41,22 @@ class ObstacleCourse:
         return left, right, self._red_seen >= 2
 
     def _aim_at_red(self):
-        """Drive towards red floor seen by the camera, unless it may be the red start zone.
+        """Remember where red floor was seen and keep heading for it until the floor sensor confirms it.
 
-        Red points whose range uncertainty reaches into the start zone are ignored; the nearest
-        remaining red point becomes the explorer's target (kept briefly if the red goes out of view).
+        Red points whose range uncertainty reaches into the start zone are ignored (may be the red
+        start marker). The camera is blind to the last ~11 cm and the tile is only 12 cm deep, so the
+        goal is never forgotten when red leaves the view; within APPROACH_DIST the explorer makes a
+        straight final run (ignoring side beams that only see the doorway walls).
         """
-        best = None
-        for x, y, d in self.explorer.red_points:
-            if math.hypot(x, y) < START_ZONE_CLEAR + 1.5 * vision.range_error(d):
-                continue
-            if best is None or d < best[2]:
-                best = (x, y, d)
-        if best:
-            self.explorer.target, self._target_age = best[:2], 0
-        else:
-            self._target_age += 1
-            if self._target_age > 30:
-                self.explorer.target = None
+        ex = self.explorer
+        if ex.approach_failed:                      # crept to the goal point without finding red there
+            ex.approach_failed, self._red_goal = False, None
+        pts = [(x, y, d) for x, y, d in ex.red_points
+               if math.hypot(x, y) >= START_ZONE_CLEAR + 1.5 * vision.range_error(d)]
+        if pts:
+            dmin = min(p[2] for p in pts)
+            near = [p for p in pts if p[2] <= dmin + 0.3]       # the nearest red patch
+            self._red_goal = (sum(p[0] for p in near) / len(near), sum(p[1] for p in near) / len(near))
+        s = ex.slam
+        ex.target = self._red_goal
+        ex.approach = bool(self._red_goal) and math.hypot(self._red_goal[0] - s.x, self._red_goal[1] - s.y) < APPROACH_DIST

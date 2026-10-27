@@ -23,6 +23,8 @@ CLEAR_STEP = 0.06             # m between cells cleared along a column that sees
 DARK_MAX = 38                 # all channels below this = black cube/wall (Section 1); lit black reads ~22,
                               # shadowed white floor stays well above this
 WALL_MIN = 55                 # all channels above this = wall (Section 2)
+INSPECT_RANGE = 0.5           # m, floor closer than this counts as inspected (colour reliably seen)
+INSPECT_STEP = 0.02           # m between inspected sample points along a column
 
 
 def range_error(d):
@@ -54,7 +56,8 @@ def process(img, x, y, theta, mode='floor'):
     """Return (obstacle_points, cleared_points, red_points, marks, tiles) in the SLAM frame.
 
     obstacle_points: [(x, y)] bases of dark objects (mode 'floor')
-    cleared_points:  [(x, y)] points seen as bare floor (to forget stale obstacles)
+    cleared_points:  [(x, y)] floor seen: mode 'floor' = bare floor (forget stale obstacles),
+                     mode 'maze' = floor whose colour was inspected
     red_points:      [(x, y, d)] red floor, d = forward distance from the camera
     marks:           [(u, v, kind)] detection pixels for the viewer: 'o' obstacle, 'r' red, 'b'/'g' tile
     tiles:           [(x, y, d, 'blue'|'green')] nearest tile pixel per column (mode 'maze')
@@ -70,7 +73,7 @@ def process(img, x, y, theta, mode='floor'):
 
     for u in range(1, CAM_W, COL_STEP):
         lat = (CX - u - 0.5) / F              # tan(bearing), +ve = left
-        hit_d = hit_v = red_d = red_v = tile_d = tile_v = tile_c = None
+        hit_d = hit_v = red_d = red_v = tile_d = tile_v = tile_c = wall_d = None
         for v in range(CAM_H - 1, ROW_MIN - 1, -1):
             i = 4 * (v * CAM_W + u)
             b, g, r = img[i], img[i + 1], img[i + 2]
@@ -88,6 +91,7 @@ def process(img, x, y, theta, mode='floor'):
                 if col and tile_d is None:
                     tile_d, tile_v, tile_c = d, v, col
                 elif not col and not _is_red(r, g, b) and min(r, g, b) > WALL_MIN:
+                    wall_d = CAM_HEIGHT * F / (v + 1 - CY)     # wall base
                     break                                      # reached a wall
             if red_d is None and _is_red(r, g, b):
                 red_d, red_v = d, v
@@ -106,4 +110,10 @@ def process(img, x, y, theta, mode='floor'):
             while d < end - CLEAR_STEP:
                 cleared.append(world(d, lat))
                 d += CLEAR_STEP
+        else:                                         # floor whose colour we have now seen
+            d = 0.12
+            end = min(wall_d - 0.02 if wall_d is not None else INSPECT_RANGE, INSPECT_RANGE)
+            while d < end:
+                cleared.append(world(d, lat))
+                d += INSPECT_STEP
     return obstacles, cleared, red, marks, tiles

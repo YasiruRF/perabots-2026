@@ -28,6 +28,7 @@ class Slam:
         self.grid = {}
         self.cam = {}                   # camera-seen obstacle cells -> step last seen (soft hints)
         self.visits = set()             # grid cells the robot body has covered (path memory)
+        self.inspected = set()          # grid cells whose floor colour the camera has seen (Section 2)
         self._yaw0 = self._wl = self._wr = None
 
     # ---- update -------------------------------------------------------
