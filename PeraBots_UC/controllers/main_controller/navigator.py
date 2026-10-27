@@ -1,0 +1,219 @@
+"""Frontier exploration on the SLAM occupancy grid: planning, path following, stuck recovery.
+
+Explorer.step(readings) -> (left_speed, right_speed, status), status = 'explore' | 'explored'.
+Each section creates its own Explorer (own pose frame and map).
+"""
+
+import heapq
+import math
+
+from config import (AXLE_LENGTH, WHEEL_RADIUS, GRID_RES, ROBOT_RADIUS, NEAR_RADIUS, V_MAX)
+from slam import Slam, wrap
+
+SQ2 = math.sqrt(2)
+NEIGHBOURS = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+              (1, 1, SQ2), (1, -1, SQ2), (-1, 1, SQ2), (-1, -1, SQ2)]
+RING = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx, dy) != (0, 0)]
+
+
+def _disc(radius):
+    n = int(math.ceil(radius / GRID_RES))
+    return [(dx, dy) for dx in range(-n, n + 1) for dy in range(-n, n + 1)
+            if math.hypot(dx, dy) <= radius / GRID_RES]
+
+
+HARD, NEAR = _disc(ROBOT_RADIUS), _disc(NEAR_RADIUS)
+
+HARD_COST, NEAR_COST, UNKNOWN_COST = 15.0, 2.0, 1.0   # extra multiples of the step length
+FRONTIER_MIN_UNKNOWN = 3      # unknown neighbours (of 8) that make a free cell a frontier
+HEADING_WEIGHT = 0.10         # m of path cost per rad of turn needed (prefers going straight on)
+GOAL_TOL = 0.08               # m, frontier counts as reached
+BLACKLIST_RADIUS = 0.15       # m
+REPLAN_STEPS = 8
+LOOKAHEAD = 0.10              # m
+PAD_CELLS = 6                 # search margin around the known map
+
+K_TURN = 2.5                  # rad/s per rad of heading error
+W_MAX = 2.5                   # rad/s body turn rate limit
+TURN_IN_PLACE = 0.5           # rad of heading error above which we stop and rotate
+STOP_MM, SLOW_MM = 55, 160    # front distance: stop / start slowing
+SIDE_MM = 60                  # side distance that starts steering away
+STUCK_STEPS = 40              # control steps (~2.5 s) with no pose change
+STUCK_MOVE = 0.03
+RECOVER_STEPS = 16
+SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
+
+
+def plan(slam, keep_goal, blacklist):
+    """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
+
+    Occupied cells are blocked; inflated cells are allowed but expensive (never a dead end);
+    unknown cells are traversable at a premium (re-planned as the map fills in).
+    """
+    occ = set(slam.occupied_cells())
+    hard, near = set(), set()
+    for (i, j) in occ:
+        for dx, dy in NEAR:
+            near.add((i + dx, j + dy))
+        for dx, dy in HARD:
+            hard.add((i + dx, j + dy))
+
+    start = slam.cell(slam.x, slam.y)
+    xs = [c[0] for c in slam.grid] + [start[0]]
+    ys = [c[1] for c in slam.grid] + [start[1]]
+    ilo, ihi = min(xs) - PAD_CELLS, max(xs) + PAD_CELLS
+    jlo, jhi = min(ys) - PAD_CELLS, max(ys) + PAD_CELLS
+
+    def blacklisted(c):
+        cx, cy = slam.center(c)
+        return any(math.hypot(cx - bx, cy - by) < BLACKLIST_RADIUS for bx, by in blacklist)
+
+    def is_frontier(c):
+        if not slam.is_free(c) or c in hard:
+            return False
+        unknown = sum(1 for dx, dy in RING if slam.is_unknown((c[0] + dx, c[1] + dy)))
+        return unknown >= FRONTIER_MIN_UNKNOWN and not blacklisted(c)
+
+    dist, parent, frontiers = {start: 0.0}, {}, []
+    heap = [(0.0, start)]
+    while heap:
+        d, c = heapq.heappop(heap)
+        if d > dist[c]:
+            continue
+        if c != start and is_frontier(c):
+            frontiers.append(c)
+        for dx, dy, w in NEIGHBOURS:
+            n = (c[0] + dx, c[1] + dy)
+            if not (ilo <= n[0] <= ihi and jlo <= n[1] <= jhi) or n in occ:
+                continue
+            extra = HARD_COST if n in hard else NEAR_COST if n in near else 0.0
+            if slam.is_unknown(n):
+                extra += UNKNOWN_COST
+            nd = d + w * (1.0 + extra)
+            if nd < dist.get(n, float('inf')):
+                dist[n], parent[n] = nd, c
+                heapq.heappush(heap, (nd, n))
+
+    if not frontiers:
+        return None, []
+    if keep_goal in dist and keep_goal in frontiers:
+        goal = keep_goal                      # hysteresis: don't flip-flop between frontiers
+    else:
+        def score(c):
+            cx, cy = slam.center(c)
+            turn = abs(wrap(math.atan2(cy - slam.y, cx - slam.x) - slam.theta))
+            return dist[c] * GRID_RES + HEADING_WEIGHT * turn
+        goal = min(frontiers, key=score)
+
+    path, c = [], goal
+    while c != start:
+        path.append(c)
+        c = parent[c]
+    path.reverse()
+    return goal, path
+
+
+class Explorer:
+    def __init__(self):
+        self.slam = Slam()
+        self.goal = None
+        self.path = []
+        self.blacklist = []           # world (x, y) of frontiers reached or given up on
+        self.steps = 0
+        self.scan_total = 0.0
+        self.explored = False
+        self.recover_left = 0
+        self.recover_dir = 1
+        self._prev_theta = 0.0
+        self._ref = (0.0, 0.0, 0.0, 0)  # x, y, theta, step of the last "made progress" point
+
+    def step(self, r):
+        s = self.slam
+        s.update(r)
+        self.steps += 1
+        if self.steps == 1:
+            self._ref = (s.x, s.y, s.theta, 0)
+
+        if self.recover_left > 0:
+            self.recover_left -= 1
+            return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+
+        if self.steps % REPLAN_STEPS == 1 or not self.path:
+            self._replan()
+
+        if self.goal is None:
+            cmd = self._scan()
+            return (*cmd, 'explored' if self.explored else 'explore')
+
+        self.scan_total, self.explored = 0.0, False
+        if self._stuck(r):
+            return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+        return (*self._follow(r), 'explore')
+
+    # ---- planning -----------------------------------------------------
+    def _replan(self):
+        s = self.slam
+        if self.goal is not None:
+            gx, gy = s.center(self.goal)
+            if math.hypot(gx - s.x, gy - s.y) < GOAL_TOL:
+                self.blacklist.append((gx, gy))
+                self.goal = None
+        self.goal, self.path = plan(s, self.goal, self.blacklist)
+
+    def _scan(self):
+        """No frontier known: rotate in place to look around; give up after a full turn."""
+        s = self.slam
+        self.scan_total += abs(wrap(s.theta - self._prev_theta))
+        self._prev_theta = s.theta
+        if self.scan_total >= SCAN_TURN:
+            self.explored = True
+            return 0.0, 0.0
+        return self._wheels(0.0, 2.0)
+
+    # ---- stuck handling -----------------------------------------------
+    def _stuck(self, r):
+        s = self.slam
+        rx, ry, rth, rstep = self._ref
+        moved = math.hypot(s.x - rx, s.y - ry) + 0.1 * abs(wrap(s.theta - rth))
+        if moved > STUCK_MOVE:
+            self._ref = (s.x, s.y, s.theta, self.steps)
+            return False
+        if self.steps - rstep < STUCK_STEPS:
+            return False
+        if self.goal is not None:                     # give up on this frontier
+            self.blacklist.append(s.center(self.goal))
+        self.goal, self.path = None, []
+        self.recover_dir = 1 if (r.left + r.front_left) >= (r.right + r.front_right) else -1
+        self.recover_left = RECOVER_STEPS
+        self._ref = (s.x, s.y, s.theta, self.steps)
+        return True
+
+    # ---- path following -----------------------------------------------
+    def _follow(self, r):
+        s = self.slam
+        tx, ty = s.center(self.path[-1])
+        for c in self.path:
+            px, py = s.center(c)
+            if math.hypot(px - s.x, py - s.y) >= LOOKAHEAD:
+                tx, ty = px, py
+                break
+        err = wrap(math.atan2(ty - s.y, tx - s.x) - s.theta)
+        w = max(-W_MAX, min(W_MAX, K_TURN * err))
+        v = 0.0 if abs(err) > TURN_IN_PLACE else V_MAX * (1.0 - 0.6 * abs(err) / TURN_IN_PLACE)
+
+        front = min(r.front, 0.8 * r.front_left, 0.8 * r.front_right)
+        v *= max(0.0, min(1.0, (front - STOP_MM) / (SLOW_MM - STOP_MM)))
+        open_left = (r.left + r.front_left) >= (r.right + r.front_right)
+        if front < STOP_MM + 15 and abs(w) < 1.0:     # blocked ahead: turn towards open side
+            w = 1.5 if open_left else -1.5
+        if r.left < SIDE_MM:
+            w -= 1.0
+        if r.right < SIDE_MM:
+            w += 1.0
+        return self._wheels(v, w)
+
+    @staticmethod
+    def _wheels(v, w):
+        """Body speed (m/s, rad/s) -> wheel speeds (rad/s)."""
+        return ((v - w * AXLE_LENGTH / 2) / WHEEL_RADIUS,
+                (v + w * AXLE_LENGTH / 2) / WHEEL_RADIUS)
