@@ -63,13 +63,14 @@ class Maze:
         ex, s = self.explorer, self.explorer.slam
         if self._mode == 'to_end':
             self._end_steps += 1
-            if ex.approach_failed or (self._end_steps > CHASE_STEPS and not self._red[3]):
-                ex.approach_failed = False             # a camera guess with no red there (or no way to it): forget it
+            if ex.approach_failed or self._end_steps > 2 * CHASE_STEPS or (self._end_steps > CHASE_STEPS and not self._red[3]):
+                ex.approach_failed = False             # no red there, or no way to it: forget it and search the floor
                 self._red_bad.append(self._red)
                 self._red, self._mode, ex.target, ex.approach = None, 'explore', None, False
+                ex.inspect = 2
                 return
             ex.target = (self._red[0], self._red[1])
-            ex.approach = math.hypot(ex.target[0] - s.x, ex.target[1] - s.y) < NEAR_DIST
+            ex.approach = not self._red[3] and math.hypot(ex.target[0] - s.x, ex.target[1] - s.y) < NEAR_DIST
             return
         if self._mode != 'explore' or status != 'explored':
             self._explored_steps = 0
