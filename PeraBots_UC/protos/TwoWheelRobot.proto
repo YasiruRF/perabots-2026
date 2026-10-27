@@ -12,7 +12,6 @@ PROTO TwoWheelRobot [
   field SFString   controller     "<none>"
   field MFString   controllerArgs []
   field SFColor    bodyColor      0.15 0.15 0.6
-  # Team sensors (rulebook 4.4: added through the extension point)
   field MFNode     extensionSlot  [
     # Camera: looks forward along +X (R2022+ convention: +X forward, +Z up)
     Camera {
@@ -136,14 +135,10 @@ PROTO TwoWheelRobot [
       }
 
       # --- Left wheel ---
-      # Wheels moved 1.5 cm forward of the body centre (allowed by rulebook 4.4
-      # for balance) so the robot rests on the caster instead of tipping onto
-      # its nose when braking/reversing. Re-tune the x (0.015) of both anchors and
-      # endPoint translations if you add weight to the front.
       HingeJoint {
         jointParameters HingeJointParameters {
           axis 0 1 0
-          anchor 0.015 0.032 0.02
+          anchor 0 0.032 0.02
         }
         device [
           RotationalMotor {
@@ -154,7 +149,7 @@ PROTO TwoWheelRobot [
           }
         ]
         endPoint Solid {
-          translation 0.015 0.032 0.02
+          translation 0 0.032 0.02
           rotation 1 0 0 1.5708
           children [
             Shape {
@@ -185,7 +180,7 @@ PROTO TwoWheelRobot [
       HingeJoint {
         jointParameters HingeJointParameters {
           axis 0 1 0
-          anchor 0.015 -0.032 0.02
+          anchor 0 -0.032 0.02
         }
         device [
           RotationalMotor {
@@ -196,7 +191,7 @@ PROTO TwoWheelRobot [
           }
         ]
         endPoint Solid {
-          translation 0.015 -0.032 0.02
+          translation 0 -0.032 0.02
           rotation 1 0 0 1.5708
           children [
             Shape {
@@ -282,8 +277,7 @@ PROTO TwoWheelRobot [
         ]
       }
 
-
-      # --- Extension point: team sensors live in the extensionSlot field above ---
+      # --- Open slot: teams add their own sensors/parts here ---
       Group {
         children IS extensionSlot
       }

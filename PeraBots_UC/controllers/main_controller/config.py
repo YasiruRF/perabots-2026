@@ -24,16 +24,16 @@ V_MAX = 0.20            # m/s, Section 1 cruise speed (wheel limit is MAX_SPEED*
 V_TARGET = 0.20         # m/s, Section 1 speed once red floor (the transition) is in sight
 V_MAZE = 0.18           # m/s, Section 2 cruise speed (narrow 23.8 cm corridors)
 
-# Distance-sensor poses relative to the wheel axle (axle is 0.015 m ahead of the robot origin):
-# (Readings field, x forward, y left, mounting angle), from TwoWheelRobot.proto
+# Distance-sensor poses relative to the wheel axle, which is at the robot origin in the original
+# TwoWheelRobot.proto: (Readings field, x forward, y left, mounting angle), from the proto's extensionSlot
 SENSOR_POSES = (
-    ('front',       0.026,  0.0,    0.0),
-    ('left',        0.015,  0.026,  1.5708),
-    ('right',       0.015, -0.026, -1.5708),
-    ('front_left',  0.026,  0.02,   0.7854),
-    ('front_right', 0.026, -0.02,  -0.7854),
+    ('front',       0.041,  0.0,    0.0),
+    ('left',        0.03,   0.026,  1.5708),
+    ('right',       0.03,  -0.026, -1.5708),
+    ('front_left',  0.041,  0.02,   0.7854),
+    ('front_right', 0.041, -0.02,  -0.7854),
 )
-COLOR_SENSOR_X = 0.02   # m, colour sensor sample point ahead of the wheel axle
+COLOR_SENSOR_X = 0.035  # m, colour sensor sample point ahead of the wheel axle
 
 START_ZONE_CLEAR = 0.40  # m from the start pose before a red tile counts as the transition zone
 TILE_SIZE = 0.25         # m, a coloured tile fills a whole maze cell (rulebook cell pitch)
@@ -41,9 +41,9 @@ TILE_MERGE_DIST = 0.18   # m, a point this close to a registered tile centre is 
 TILE_CAM_RANGE = 0.40    # m, camera sightings nearer than this are accurate enough to count a tile
 TILE_MIN_COLUMNS = 3     # image columns that must agree before the camera counts a tile
 
-# --- Forward camera (TwoWheelRobot.proto: 100x100, fov 1.047, 0.042 m ahead of origin, 0.05 m high) ---
+# --- Forward camera (TwoWheelRobot.proto: 100x100, fov 1.047, at the robot origin's x=0.042, 0.05 m high) ---
 CAM_W, CAM_H, CAM_FOV = 100, 100, 1.047
-CAM_X = 0.027           # m ahead of the wheel axle
+CAM_X = 0.042           # m ahead of the wheel axle
 CAM_HEIGHT = 0.05       # m above the floor
 
 # --- Section 2 tile handling ---
