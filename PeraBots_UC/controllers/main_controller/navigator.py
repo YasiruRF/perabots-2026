@@ -69,6 +69,7 @@ STUCK_MOVE = 0.03
 RECOVER_STEPS = 16
 SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
 TARGET_IGNORE_STEPS = 100     # after getting stuck, ignore the camera target for this long
+TARGET_SNAP = 0.15            # m, a target inside a wall is moved to the nearest reachable cell within this
 TARGET_REPLAN_DIST = 0.10     # m the target may move before we replan immediately
 APPROACH_SPEED = 0.18         # m/s, final straight run onto a camera target
 CREEP_LIMIT = 25              # steps of creeping at the target point before giving up on it
@@ -157,8 +158,12 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
                 dist[n], parent[n] = nd, c
                 heapq.heappush(heap, (nd, n))
 
-    if tcell is not None and tcell in dist and tcell not in occ:
-        return tcell, _trace(parent, tcell, start)       # camera target (red floor) beats frontiers
+    if tcell is not None:
+        if tcell not in dist or tcell in occ:             # estimate landed in/behind a wall: use the closest reachable cell
+            near = [c for c in dist if math.hypot(c[0] - tcell[0], c[1] - tcell[1]) * GRID_RES <= TARGET_SNAP]
+            tcell = min(near, key=lambda c: math.hypot(c[0] - tcell[0], c[1] - tcell[1])) if near else None
+        if tcell is not None:
+            return tcell, _trace(parent, tcell, start)   # camera target (red floor) beats frontiers
     if not frontiers:
         return None, []
     if keep_goal in dist and keep_goal in frontiers:

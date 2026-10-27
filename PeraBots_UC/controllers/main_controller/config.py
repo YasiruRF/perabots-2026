@@ -10,9 +10,6 @@ MAX_SPEED = 10.0        # rad/s, motor maxVelocity (Webots default; the drivetra
 WHEEL_RADIUS = 0.02     # m
 AXLE_LENGTH = 0.064     # m, distance between the two wheels
 
-# Maze geometry (rulebook 4.3)
-CELL_SIZE = 0.25        # m, wall centreline to wall centreline
-
 # Sensor ranges (see lookupTable values in TwoWheelRobot.proto)
 DS_MAX = 500            # all ds_* sensors read 0-500 mm, 500 = nothing in range
 
@@ -42,7 +39,6 @@ COLOR_SENSOR_X = 0.02   # m, colour sensor sample point ahead of the wheel axle
 START_ZONE_CLEAR = 0.40  # m from the start pose before a red tile counts as the transition zone
 TILE_SIZE = 0.25         # m, a coloured tile fills a whole maze cell (rulebook cell pitch)
 TILE_MERGE_DIST = 0.18   # m, a point this close to a registered tile centre is on that tile (half the cell diagonal)
-TILE_CAM_RANGE = 0.40    # m, camera sightings nearer than this are accurate enough to count a tile
 TILE_MIN_COLUMNS = 3     # image columns that must agree before the camera counts a tile
 
 # --- Forward camera (TwoWheelRobot.proto: 100x100, fov 1.047, 0.042 m ahead of origin, 0.05 m high) ---
@@ -53,3 +49,4 @@ CAM_HEIGHT = 0.05       # m above the floor
 # --- Section 2 tile handling ---
 V_CENTRE = 0.06          # m/s, creep speed while centring on a tile
 TILE_MARK_STEPS = 8      # control steps stopped on the tile centre ("marking" it)
+V_END = 0.10             # m/s, creep speed while centring on the red end cell

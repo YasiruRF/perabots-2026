@@ -24,10 +24,6 @@ class DebugView:
         self._n = 0
         self._logn = 0
 
-    @property
-    def enabled(self):
-        return self.path is not None
-
     def due(self):
         if self.path is None:
             return False

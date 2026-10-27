@@ -25,7 +25,6 @@ class Readings:
     roll: float             # rad, from the InertialUnit
     pitch: float            # rad
     yaw: float              # rad, heading (-pi..pi, 0 = facing +X at start of world)
-    gyro: tuple             # (wx, wy, wz) rad/s, wz = turning rate
     left_wheel: float       # rad, wheel encoder (PositionSensor)
     right_wheel: float      # rad
     camera_image: bytes     # forward camera raw BGRA image (use Camera.imageGet* helpers)
@@ -58,7 +57,6 @@ class Hardware:
         self.ds_front_l30 = get('ds_front_l30')
         self.ds_front_r30 = get('ds_front_r30')
         self.imu = get('imu')
-        self.gyro = get('gyro')
         self.left_enc = get('left_wheel_sensor')
         self.right_enc = get('right_wheel_sensor')
         self.camera = get('camera')
@@ -66,7 +64,7 @@ class Hardware:
         for d in (self.ds_front, self.ds_left, self.ds_right,
                   self.ds_front_left, self.ds_front_right,
                   self.ds_front_l15, self.ds_front_r15, self.ds_front_l30, self.ds_front_r30,
-                  self.imu, self.gyro, self.left_enc, self.right_enc,
+                  self.imu, self.left_enc, self.right_enc,
                   self.camera, self.color_sensor):
             d.enable(TIME_STEP)
 
@@ -94,7 +92,6 @@ class Hardware:
             front_r30=self.ds_front_r30.getValue(),
             floor_rgb=rgb,
             roll=roll, pitch=pitch, yaw=yaw,
-            gyro=tuple(self.gyro.getValues()),
             left_wheel=self.left_enc.getValue(),
             right_wheel=self.right_enc.getValue(),
             camera_image=self.camera.getImage(),

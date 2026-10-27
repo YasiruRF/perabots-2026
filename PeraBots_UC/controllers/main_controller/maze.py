@@ -21,8 +21,8 @@ import math
 
 import perception
 import vision
-from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST, TILE_CAM_RANGE,
-                    TILE_MIN_COLUMNS, TILE_MARK_STEPS, V_CENTRE, V_MAZE)
+from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST,
+                    TILE_MIN_COLUMNS, TILE_MARK_STEPS, V_CENTRE, V_END, V_MAZE)
 from navigator import Explorer, K_CENTRE_MAZE
 from slam import wrap
 
@@ -50,7 +50,6 @@ class Maze:
         self._tiles = []            # [x, y, colour] of tiles marked (robot was centred on them)
         self._seen = []             # [x, y, colour] tiles sighted by the camera but not yet marked
         self._red = None            # [x, y, n] end-marker flag
-        self._unknown_floor = 0
         self._chase = None          # the sighted tile we have committed to visiting
         self._chase_steps = 0
         self._last_color, self._streak = None, 0
@@ -72,8 +71,6 @@ class Maze:
         color = perception.floor_color(r.floor_rgb)
         self._streak = self._streak + 1 if color == self._last_color else 1
         self._last_color = color
-        if color == 'unknown':
-            self._unknown_floor += 1
         self._flag_red(color)
         self._see_tiles()
         self._plan_end(_status)
@@ -86,7 +83,7 @@ class Maze:
         self._publish_flags()
         self.explorer.info.update(floor=color, mode=self._mode, blue=self.blue_tiles, green=self.green_tiles,
                                   seen=len(self._seen), tiles_in_view=len(self.explorer.tiles_seen),
-                                  unknown_floor=self._unknown_floor, end_flag='yes' if self._red else 'no')
+                                  end_flag='yes' if self._red else 'no')
         return left, right, self._mode == 'done'
 
     # ---- end cell (red marker) ---------------------------------------------
@@ -210,6 +207,9 @@ class Maze:
                 return explorer_cmd
             ex, ey, eth = self._entry
             if math.hypot(s.x - ex, s.y - ey) >= CENTRE_DIST or r.front < FRONT_STOP_MM:
+                if self._tile_color == 'red':             # centred on the end cell: stop now, no pause
+                    self._mode = 'done'
+                    return 0.0, 0.0
                 self._mode, self._mark_left = 'mark', TILE_MARK_STEPS
                 self._mark_tile()
                 return 0.0, 0.0
@@ -217,15 +217,14 @@ class Maze:
             if r.left < SIDE_VALID_MM and r.right < SIDE_VALID_MM:
                 lat = (r.left - r.right) / 1000.0          # more room on the left -> steer left
             w = K_HEADING * wrap(eth - s.theta) + K_LATERAL * lat
-            return self.explorer._wheels(min(V_CENTRE, self.explorer._speed_cap(r)), w)
+            # no speed cap from the front beams here: the wall behind a dead-end tile is within the usual braking
+            # distance, which would stall the creep; FRONT_STOP_MM above ends it before anything is touched
+            return self.explorer._wheels(V_END if self._tile_color == 'red' else V_CENTRE, w)
         if self._mode == 'mark':
             self._mark_left -= 1
             if self._mark_left <= 0:
-                if self._tile_color == 'red':             # centred on the end cell: finished
-                    self._mode = 'done'
-                else:
-                    self._mode = 'turn'
-                    self._turn_goal = wrap(self._entry[2] + math.pi)
+                self._mode = 'turn'
+                self._turn_goal = wrap(self._entry[2] + math.pi)
             return 0.0, 0.0
         err = wrap(self._turn_goal - s.theta)              # 'turn': face back the way we came
         if abs(err) < TURN_DONE:
@@ -251,8 +250,5 @@ class Maze:
             self.green_tiles += 1
 
     def majority_color(self):
-        """Return 'blue' or 'green'."""
-        # ---------------------------------------------------------------
-        # TODO: YOUR MAJORITY DECISION HERE (what if it's a tie / none seen?)
-        # ---------------------------------------------------------------
+        """Return 'blue' or 'green' (a tie, or no tiles seen, gives 'green')."""
         return 'blue' if self.blue_tiles > self.green_tiles else 'green'

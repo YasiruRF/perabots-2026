@@ -4,9 +4,11 @@ main_controller.py - entry point (name is fixed by the rulebook, do not rename).
 Files in this folder (rulebook 4.5: all helpers must stay in controllers/main_controller/):
   config.py          constants and tuning values
   hardware.py        device setup, Hardware.read() -> Readings, drive(), show_majority()
-  perception.py      sensor readings -> floor colour, walls, white floor   [your code]
-  obstacle_course.py Section 1 obstacle navigation                         [your code]
-  maze.py            Section 2 maze exploration + majority colour          [your code]
+  perception.py      colour-sensor reading -> floor colour
+  obstacle_course.py Section 1 obstacle navigation
+  maze.py            Section 2 maze exploration + majority colour
+  navigator.py, slam.py, vision.py  occupancy-grid SLAM, frontier planning, camera floor analysis
+  debug_view.py      optional live-debug output (off unless PERABOTS_DEBUG / PERABOTS_LOG are set)
 
 Flow: SECTION1 -> SECTION2 -> DONE (LED on, stopped).
 """

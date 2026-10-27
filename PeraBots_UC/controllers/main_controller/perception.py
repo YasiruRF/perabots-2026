@@ -1,12 +1,10 @@
-"""Turns raw sensor readings into facts the navigation code can use.
+"""Turns the colour-sensor reading into a floor colour.
 
 Measured floor_rgb values (colour sensor, average of 4x4 pixels):
     white floor  (140, 139, 139)      black floor (22, 22, 22)
     blue tile    (2, 2, 45)           green tile  (2, 55, 2)
     red transition tile (90, 2, 2)
 """
-
-from config import DS_MAX
 
 
 def floor_color(rgb):
@@ -24,17 +22,3 @@ def floor_color(rgb):
     if hi < 60:
         return 'black'
     return 'unknown'    # in between (e.g. sensor straddling a tile edge)
-
-
-def on_white_floor(readings):
-    """True while the colour sensor sees the bright Section 1 floor."""
-    return floor_color(readings.floor_rgb) == 'white'
-
-
-def walls(readings):
-    """Return (wall_front, wall_left, wall_right) booleans from the distance sensors."""
-    # ---------------------------------------------------------------
-    # TODO: YOUR WALL DETECTION THRESHOLDS HERE (readings are mm, DS_MAX = no wall)
-    # front_left/front_right diagonals help catch off-centre obstacles and openings
-    # ---------------------------------------------------------------
-    return False, False, False
