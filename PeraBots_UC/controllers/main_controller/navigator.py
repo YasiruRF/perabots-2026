@@ -33,7 +33,9 @@ CAM_TTL = 80                  # control steps a camera obstacle is remembered
 FRONTIER_MIN_UNKNOWN = 3      # unknown neighbours (of 8) that make a free cell a frontier
 HEADING_WEIGHT = 0.10         # m of path cost per rad of turn needed (prefers going straight on)
 GOAL_TOL = 0.08               # m, frontier counts as reached
-BLACKLIST_RADIUS = 0.15       # m
+BLACKLIST_RADIUS = 0.15       # m, around a frontier given up on
+DEAD_END_REACH = 7            # cells (0.175 m): walls this close on three sides make a cell part of a dead end
+REACHED_RADIUS = 0.06         # m, around a frontier that was reached
 REPLAN_STEPS = 8
 LOOKAHEAD = 0.12              # m, base pursuit lookahead
 PAD_CELLS = 6                 # search margin around the known map
@@ -50,7 +52,7 @@ PROXIMITY_MM = 300.0          # steering away from something in the path fades o
 SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wanted: base + per m/s, capped
 K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
 K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
-SPIN_ON, SPIN_OFF = 0.25, 0.06    # rad of heading error that starts / ends an in-place spin
+SPIN_ON, SPIN_OFF = 0.12, 0.04    # rad of heading error that starts / ends an in-place spin
 W_MIN = 1.0                   # rad/s, slowest spin (below this the car does not move)
 K_STRAIGHT = 1.0              # rad/s per rad of heading error while driving straight
 SIDE_MM = 55                  # a side wall closer than this pushes the heading away from it
@@ -62,7 +64,7 @@ CENTRE_DEADBAND_MM = 3.0      # left/right difference below this is sensor noise
 CENTRE_W = 1.2                # rad/s, cap on the centring correction
 CENTRE_MAX_MM = 250.0         # both side walls must be closer than this to centre between them
 LOOKAHEAD_PER_MS = 0.35       # extra pursuit lookahead (m) per m/s of speed
-PURSUIT_HALF_WIDTH = 0.045    # m, clearance checked either side of the line to the pursuit point
+PURSUIT_HALF_WIDTH = 0.06     # m, clearance checked either side of the line to the pursuit point
 STICKY_RADIUS = 0.5           # m around the previous goal that still counts as "the same direction"
 STICKY_BONUS = 0.25           # m of score credited to candidates near the previous goal (less goal jumping)
 SCAN_MIN_TRAVEL = 0.8         # m driven since the last 360 scan before another is allowed
@@ -71,7 +73,8 @@ SPIN_ABORT_SIDE_MM = 45       # a wall this close beside us cancels the spin (th
 NOGOAL_DEBOUNCE = 3           # steps without a goal before we start spinning to look around
 STUCK_STEPS = 40              # control steps (~2.5 s) with no pose change
 STUCK_MOVE = 0.03
-RECOVER_STEPS = 16
+RECOVER_STEPS = 24
+BACKUP_SPEED = 0.08           # m/s, reversing out of a wedge
 SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
 TARGET_IGNORE_STEPS = 100     # after getting stuck, ignore the camera target for this long
 TARGET_SNAP = 0.15            # m, a target inside a wall is moved to the nearest reachable cell within this
@@ -82,7 +85,6 @@ REACHED = 0.04                # m, target point reached
 CREEP_SPEED = 0.06            # m/s when the path is empty (arrived at the goal cell)
 GAIN_WINDOW = 10              # cells (0.25 m) either side when measuring how unknown a frontier's surroundings are
 GAIN_CANDIDATES = 40          # frontiers (cheapest first) scored for unknown-ness
-AWAY_WEIGHT = 0.5            # m of path cost credited per metre a frontier lies further from the start (Section 1: goal is far away)
 UNKNOWN_WEIGHT = 0.6          # m of path cost a fully unknown surrounding is worth (greedy mode)
 GOAL_PATIENCE = 30            # steps without getting closer to the goal before we declare it unreachable
 MAX_GOAL_SWITCHES = 4         # goals tried in one planning round before giving up for this step
@@ -100,7 +102,7 @@ def _unknown_fraction(slam, c):
 
 
 def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False,
-         unknown_weight=0.0, sticky=None, away_weight=0.0):
+         unknown_weight=0.0, sticky=None, away_weight=0.0, back_x=None):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     This is a flood fill (wavefront) from the robot over the memory map. Occupied cells are blocked;
@@ -129,13 +131,19 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
 
     def blacklisted(c):
         cx, cy = slam.center(c)
-        return any(math.hypot(cx - bx, cy - by) < BLACKLIST_RADIUS for bx, by in blacklist)
+        return any(math.hypot(cx - bx, cy - by) < rad for bx, by, rad in blacklist)
+
+    def blocked(c, dx, dy):
+        return any((c[0] + dx * k, c[1] + dy * k) in occ for k in range(1, DEAD_END_REACH))
+
+    def dead_end(c):
+        return sum(blocked(c, dx, dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))) >= 3
 
     def is_frontier(c):
         if not slam.is_free(c) or c in hard or c in camzone:
             return False
-        if inspect and c not in slam.inspected and c not in slam.visits:
-            return not blacklisted(c)                     # floor never seen: go and look (tiles hide there)
+        if inspect and c not in slam.visits and dead_end(c):
+            return not blacklisted(c)                     # a dead end never driven into: go and look (tiles hide there)
         unknown = sum(1 for dx, dy in RING if slam.is_unknown((c[0] + dx, c[1] + dy)))
         return unknown >= min_unknown and not blacklisted(c)
 
@@ -149,7 +157,7 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
             frontiers.append(c)
         for dx, dy, w in NEIGHBOURS:
             n = (c[0] + dx, c[1] + dy)
-            if not (ilo <= n[0] <= ihi and jlo <= n[1] <= jhi) or n in occ:
+            if not (ilo <= n[0] <= ihi and jlo <= n[1] <= jhi) or n in occ or (back_x is not None and slam.center(n)[0] < back_x):
                 continue
             extra = HARD_COST if n in hard else NEAR_COST if n in near else 0.0
             if n in camzone and n not in hard:
@@ -201,16 +209,18 @@ def _trace(parent, goal, start):
 
 
 class Explorer:
-    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, inspect=False,
-                 greedy=False, scan_at_decisions=False, away_from_start=False, centre_gain=K_CENTRE):
+    def __init__(self, name='explorer', camera=None, v_max=V_MAX, v_boost=None, revisit_cost=0.0, retry=False, max_retries=None, inspect=False,
+                 greedy=False, scan_at_decisions=False, away=0.0, centre_gain=K_CENTRE, back_x=None):
         self.name = name
         self.camera = camera          # None, 'floor' (Section 1) or 'maze' (Section 2): see vision.py
         self.v_max = v_max
         self.revisit_cost = revisit_cost   # extra path cost per already-driven grid cell (Section 2)
         self.retry = retry            # when nothing is left to explore, forget given-up frontiers and look again
         self.retries = 0
+        self.max_retries = max_retries
         self.centre_gain = centre_gain   # rad/s per metre of left/right imbalance when between two walls
-        self.away_from_start = away_from_start   # Section 1: prefer frontiers far from the start pose
+        self.back_x = back_x         # never plan through ground further back than this (start frame x): that is outside the course
+        self.away = away   # >0: prefer frontiers far from the start pose, <0: near the start first
         self.greedy = greedy          # Section 1: favour unknown space, abandon goals that make no progress
         self._watch = (None, 0.0, 0)  # goal, best remaining path length (m), step when it last improved
         self.inspect = inspect        # also treat floor the camera has not seen yet as something to explore
@@ -285,7 +295,7 @@ class Explorer:
             'free': [list(c) for c in s.grid if s.is_free(c)],
             'path': [cell(c) for c in self.path],
             'goal': cell(self.goal) if self.goal else None,
-            'blacklist': [list(b) for b in self.blacklist],
+            'blacklist': [list(b[:2]) for b in self.blacklist],
             'target': list(self.target) if self.target else None,
             'red_floor': [[p[0], p[1]] for p in self.red_points],
             'cam_obstacles': [cell(c) for c in s.cam],
@@ -308,12 +318,12 @@ class Explorer:
 
         if self.recover_left > 0:
             self.recover_left -= 1
-            return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+            return (*self._recover_cmd(), 'explore')
 
         target = self.target if self.steps >= self.target_ignore else None
         if self.approach and target is not None and self._line_clear(target):
             if self._stuck(r):
-                return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+                return (*self._recover_cmd(), 'explore')
             return (*self._approach(r, target), 'explore')
         moved = (target is None) != (self._planned_target is None) or (
             target and self._planned_target and
@@ -336,7 +346,7 @@ class Explorer:
         self._nogoal = 0
         self.scan_total, self.explored = 0.0, False
         if self._stuck(r):
-            return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
+            return (*self._recover_cmd(), 'explore')
         return (*self._follow(r), 'explore')
 
     # ---- planning -----------------------------------------------------
@@ -363,14 +373,14 @@ class Explorer:
         if self.goal is not None and target is None:
             gx, gy = s.center(self.goal)
             if math.hypot(gx - s.x, gy - s.y) < GOAL_TOL:
-                self.blacklist.append((gx, gy))
+                self.blacklist.append((gx, gy, REACHED_RADIUS))     # small: floor next to it may still be unseen
                 self.goal = None
         for _ in range(MAX_GOAL_SWITCHES):
             self._plan_once(target)
             if not self.greedy or not self._unreachable():
                 break
             if self.target is None and self.goal is not None:   # no progress: give this goal up, take the next best
-                self.blacklist.append(s.center(self.goal))
+                self.blacklist.append(s.center(self.goal) + (BLACKLIST_RADIUS,))
             self.goal, self.path, self._watch = None, [], (None, 0.0, self.steps)
         self._maybe_start_spin(prev_goal, target)
 
@@ -389,7 +399,7 @@ class Explorer:
         self.goal, self.path = plan(s, self.goal, self.blacklist, target, self.revisit_cost,
                                     FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect,
                                     UNKNOWN_WEIGHT if self.greedy else 0.0, self._last_goal_xy,
-                                    AWAY_WEIGHT if self.away_from_start else 0.0)
+                                    self.away, self.back_x)
         if self.goal is not None:
             self._last_goal_xy = s.center(self.goal)
 
@@ -413,6 +423,12 @@ class Explorer:
             return None
         return self._wheels(0.0, self._spin_dir * SPIN_RATE)
 
+    def _recover_cmd(self):
+        """Wedged against something: back straight off first (turning would swing the tail into it), then turn away."""
+        if self.recover_left > RECOVER_STEPS // 2:
+            return self._wheels(-BACKUP_SPEED, 0.0)
+        return self._wheels(0.0, self.recover_dir * 2.0)
+
     def _unreachable(self):
         """True when the current goal has not got closer for GOAL_PATIENCE steps (blocked, oscillating...)."""
         if self.goal is None:
@@ -430,9 +446,10 @@ class Explorer:
         self.scan_total += abs(wrap(s.theta - self._prev_theta))
         self._prev_theta = s.theta
         if self.scan_total >= SCAN_TURN:
-            if self.retry:                            # not allowed to stand still: look again, less picky
-                self.retries += 1
-                self.blacklist = []
+            given_up = [b for b in self.blacklist if b[2] == BLACKLIST_RADIUS]
+            if self.retry and (given_up or self.max_retries is None) and (self.max_retries is None or self.retries < self.max_retries):
+                self.retries += 1                         # look again at the frontiers given up on
+                self.blacklist = [b for b in self.blacklist if b[2] != BLACKLIST_RADIUS]
                 self.scan_total = 0.0
                 self.goal, self.path = None, []
                 self._replan(None)
@@ -454,7 +471,7 @@ class Explorer:
         if self.target is not None:
             self.target_ignore = self.steps + TARGET_IGNORE_STEPS
         elif self.goal is not None:                   # give up on this frontier
-            self.blacklist.append(s.center(self.goal))
+            self.blacklist.append(s.center(self.goal) + (BLACKLIST_RADIUS,))
         self.goal, self.path = None, []
         self.recover_dir = 1 if (r.left + r.front_left) >= (r.right + r.front_right) else -1
         self.recover_left = RECOVER_STEPS
@@ -568,17 +585,7 @@ class Explorer:
         if not self.path:
             vmax = min(vmax, CREEP_SPEED)
         tx, ty = self._pursuit_point(vmax)
-        return self._aim(r, wrap(math.atan2(ty - s.y, tx - s.x) - s.theta) + self._wall_bias(r), vmax)
-
-    def _wall_bias(self, r):
-        """Heading correction (rad, +ve = left) that keeps the car in the middle of a corridor / off a close wall."""
-        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM:
-            return max(-BIAS_MAX, min(BIAS_MAX, math.atan2((r.left - r.right) / 2000.0, BIAS_LOOK)))
-        if r.left < SIDE_MM:
-            return -BIAS_MAX
-        if r.right < SIDE_MM:
-            return BIAS_MAX
-        return 0.0
+        return self._aim(r, wrap(math.atan2(ty - s.y, tx - s.x) - s.theta), vmax)
 
     def _aim(self, r, err, vmax):
         """The car barely turns on arcs but spins reliably in place: spin when badly aimed, else go straight."""

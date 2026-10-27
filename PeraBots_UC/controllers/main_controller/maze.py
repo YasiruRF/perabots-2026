@@ -26,7 +26,9 @@ from config import (COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST
 from navigator import Explorer, K_CENTRE_MAZE
 from slam import wrap
 
-USE_CAMERA = False          # True: camera range estimates for tiles/red/inspected floor; False: floor colour sensor only
+USE_CAMERA = True           # True: camera range estimates for tiles/red/inspected floor; False: floor colour sensor only
+BACK_LIMIT = -0.10          # m behind the start pose: the way out of the maze, never driven
+AWAY = -0.7
 REVISIT_COST = 1.5          # extra path cost for ground already driven (prefer new paths)
 CENTRE_DIST = TILE_SIZE / 2 + COLOR_SENSOR_X   # sensor first sees the tile edge: axle must travel this far
 LOST_STEPS = 3              # steps without tile colour under the sensor before giving up centring
@@ -47,7 +49,7 @@ class Maze:
     def __init__(self):
         self.blue_tiles = 0
         self.green_tiles = 0
-        self.explorer = Explorer('section2', camera='maze' if USE_CAMERA else None, v_max=V_MAZE, revisit_cost=REVISIT_COST, inspect=True,
+        self.explorer = Explorer('section2', camera='maze' if USE_CAMERA else None, v_max=V_MAZE, revisit_cost=REVISIT_COST, retry=True, max_retries=2, inspect=True, away=AWAY, back_x=BACK_LIMIT,
                                  centre_gain=K_CENTRE_MAZE)
         self._tiles = []            # [x, y, colour] of tiles marked (robot was centred on them)
         self._seen = []             # [x, y, colour] tiles sighted by the camera but not yet marked
