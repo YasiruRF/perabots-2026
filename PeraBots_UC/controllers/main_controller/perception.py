@@ -12,18 +12,23 @@ from config import DS_MAX
 def floor_color(rgb):
     """Return 'white', 'black', 'blue', 'green' or 'red' for the floor under the front."""
     r, g, b = rgb
-    # ---------------------------------------------------------------
-    # TODO: YOUR COLOUR CLASSIFICATION HERE (use the measured values above)
-    # ---------------------------------------------------------------
-    return 'unknown'
+    hi, lo = max(rgb), min(rgb)
+    if lo > 90:
+        return 'white'
+    if r > 40 and r > 3 * g and r > 3 * b:
+        return 'red'
+    if g > 25 and g > 2 * r and g > 2 * b:
+        return 'green'
+    if b > 20 and b > 2 * r and b > 2 * g:
+        return 'blue'
+    if hi < 60:
+        return 'black'
+    return 'unknown'    # in between (e.g. sensor straddling a tile edge)
 
 
 def on_white_floor(readings):
     """True while the colour sensor sees the bright Section 1 floor."""
-    # ---------------------------------------------------------------
-    # TODO: YOUR FLOOR LOGIC HERE (e.g. brightness of readings.floor_rgb)
-    # ---------------------------------------------------------------
-    return True
+    return floor_color(readings.floor_rgb) == 'white'
 
 
 def walls(readings):

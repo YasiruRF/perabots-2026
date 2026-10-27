@@ -1,7 +1,7 @@
 """Constants shared by all controller modules. Tune values here."""
 
 TIME_STEP = 64          # ms per control step
-MAX_SPEED = 6.0         # rad/s, wheel motor velocity limit used by the controller
+MAX_SPEED = 9.0         # rad/s, wheel motor velocity limit used by the controller
 
 # Robot geometry (from TwoWheelRobot.proto - locked by the rulebook)
 WHEEL_RADIUS = 0.02     # m
@@ -17,7 +17,7 @@ DS_MAX = 500            # all ds_* sensors read 0-500 mm, 500 = nothing in range
 GRID_RES = 0.025        # m, occupancy-grid cell size
 ROBOT_RADIUS = 0.065    # m, swept radius around the wheel axle (used to inflate obstacles)
 NEAR_RADIUS = 0.10      # m, soft keep-away band around obstacles (path cost only)
-V_MAX = 0.09            # m/s, forward speed limit of the path follower
+V_MAX = 0.15            # m/s, forward speed limit of the path follower
 
 # Distance-sensor poses relative to the wheel axle (axle is 0.015 m ahead of the robot origin):
 # (Readings field, x forward, y left, mounting angle), from TwoWheelRobot.proto
