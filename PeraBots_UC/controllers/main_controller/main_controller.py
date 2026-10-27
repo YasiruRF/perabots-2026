@@ -13,6 +13,7 @@ Files in this folder (rulebook 4.5: all helpers must stay in controllers/main_co
 Flow: SECTION1 -> SECTION2 -> DONE (LED on, stopped).
 """
 
+import perception
 from hardware import Hardware
 from obstacle_course import ObstacleCourse
 from maze import Maze
@@ -20,12 +21,12 @@ from maze import Maze
 hw = Hardware()
 section1 = ObstacleCourse()
 section2 = Maze()
-state = 'SECTION1'
-# TODO: evaluators may drop the robot directly at the Section 2 entrance
-# (rulebook 4.6) - decide here how to detect that and start in 'SECTION2'.
+state = None      # decided on the first step: evaluators may place the car at the Section 2 entrance (rulebook 4.6)
 
 while hw.step():
     r = hw.read()
+    if state is None:
+        state = 'SECTION2' if perception.on_maze_floor(r.camera_image) else 'SECTION1'
 
     if state == 'SECTION1':
         left, right, finished = section1.step(r)

@@ -6,6 +6,8 @@ Measured floor_rgb values (colour sensor, average of 4x4 pixels):
     red transition tile (90, 2, 2)
 """
 
+from config import CAM_W, CAM_H
+
 
 def floor_color(rgb):
     """Return 'white', 'black', 'blue', 'green' or 'red' for the floor under the front."""
@@ -22,3 +24,16 @@ def floor_color(rgb):
     if hi < 60:
         return 'black'
     return 'unknown'    # in between (e.g. sensor straddling a tile edge)
+
+
+def on_maze_floor(img):
+    """True when the ground just ahead of the camera is dark (Section 2's black floor), False on Section 1's white floor."""
+    if not img:
+        return False
+    total = n = 0
+    for v in range(CAM_H - 12, CAM_H - 2):
+        for u in range(CAM_W // 2 - 10, CAM_W // 2 + 10):
+            i = 4 * (v * CAM_W + u)
+            total += img[i] + img[i + 1] + img[i + 2]
+            n += 3
+    return total / n < 80
