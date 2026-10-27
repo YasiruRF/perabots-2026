@@ -35,21 +35,33 @@ HEADING_WEIGHT = 0.10         # m of path cost per rad of turn needed (prefers g
 GOAL_TOL = 0.08               # m, frontier counts as reached
 BLACKLIST_RADIUS = 0.15       # m
 REPLAN_STEPS = 8
-LOOKAHEAD = 0.10              # m
+LOOKAHEAD = 0.12              # m, base pursuit lookahead
 PAD_CELLS = 6                 # search margin around the known map
 
 K_TURN = 2.5                  # rad/s per rad of heading error
-W_MAX = 2.5                   # rad/s body turn rate limit
-TURN_IN_PLACE = 0.5           # rad of heading error above which we stop and rotate
-STOP_MM, SLOW_MM = 55, 260    # front distance: stop / start slowing
-SIDE_MM = 60                  # side distance that starts steering away
+W_MAX = 3.0                   # rad/s body turn rate limit
+TURN_IN_PLACE = 1.0           # rad of heading error above which we stop and rotate
+STOP_MM = 55                  # something this close dead ahead: stop
+BRAKE_MM_PER_MS = 700.0       # clear space needed per m/s of speed (beyond STOP_MM): speed <= (ahead-STOP)/this
+PATH_HALF_MM = 95.0           # half-width of the swept path (robot + margin), from the axle line
+COS45 = 0.7071
+SIDE_BASE_MM, SIDE_PER_MS, SIDE_MAX_MM = 50.0, 120.0, 85.0   # side clearance wanted: base + per m/s, capped
+K_SIDE = 2.5                  # rad/s of steering away when a side wall is right at the clearance limit
+K_DIAG = 2.0                  # rad/s of steering away from an obstacle at a front corner
+K_CENTRE = 3.0                # rad/s per metre of left/right imbalance between two close walls
+CENTRE_MAX_MM = 250.0         # both side walls must be closer than this to centre between them
+LOOKAHEAD_PER_MS = 0.35       # extra pursuit lookahead (m) per m/s of speed
+PURSUIT_HALF_WIDTH = 0.045    # m, clearance checked either side of the line to the pursuit point
+STICKY_RADIUS = 0.5           # m around the previous goal that still counts as "the same direction"
+STICKY_BONUS = 0.25           # m of score credited to candidates near the previous goal (less goal jumping)
+NOGOAL_DEBOUNCE = 3           # steps without a goal before we start spinning to look around
 STUCK_STEPS = 40              # control steps (~2.5 s) with no pose change
 STUCK_MOVE = 0.03
 RECOVER_STEPS = 16
 SCAN_TURN = 2 * math.pi + 0.5  # rad of in-place scanning before declaring "explored"
 TARGET_IGNORE_STEPS = 100     # after getting stuck, ignore the camera target for this long
 TARGET_REPLAN_DIST = 0.10     # m the target may move before we replan immediately
-APPROACH_SPEED = 0.12         # m/s, final straight run onto a camera target
+APPROACH_SPEED = 0.18         # m/s, final straight run onto a camera target
 CREEP_LIMIT = 25              # steps of creeping at the target point before giving up on it
 REACHED = 0.04                # m, target point reached
 CREEP_SPEED = 0.06            # m/s when the path is empty (arrived at the goal cell)
@@ -72,7 +84,7 @@ def _unknown_fraction(slam, c):
 
 
 def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=FRONTIER_MIN_UNKNOWN, inspect=False,
-         unknown_weight=0.0):
+         unknown_weight=0.0, sticky=None):
     """Dijkstra from the robot over the grid. Returns (goal_cell, [cell, ...]) to the best frontier.
 
     This is a flood fill (wavefront) from the robot over the memory map. Occupied cells are blocked;
@@ -145,7 +157,10 @@ def plan(slam, keep_goal, blacklist, target=None, revisit_cost=0.0, min_unknown=
         def base(c):
             cx, cy = slam.center(c)
             turn = abs(wrap(math.atan2(cy - slam.y, cx - slam.x) - slam.theta))
-            return dist[c] * GRID_RES + HEADING_WEIGHT * turn
+            score = dist[c] * GRID_RES + HEADING_WEIGHT * turn
+            if sticky and math.hypot(cx - sticky[0], cy - sticky[1]) < STICKY_RADIUS:
+                score -= STICKY_BONUS                     # keep heading where we were going
+            return score
         if unknown_weight:
             # greedy: pull hard towards frontiers surrounded by the most unexplored space
             shortlist = sorted(frontiers, key=base)[:GAIN_CANDIDATES]
@@ -180,6 +195,8 @@ class Explorer:
         self.approach = False         # owner asks for a straight final run onto self.target
         self.approach_failed = False
         self._creep = 0
+        self._last_goal_xy = None
+        self._nogoal = 0
         self.flags = []               # [(x, y, kind)] things the owner wants drawn in the viewer
         self.v_boost = v_boost or v_max   # speed while driving to a camera target
         self.tiles_seen = []          # [(x, y, d, colour)] blue/green tile pixels seen this step
@@ -276,9 +293,13 @@ class Explorer:
             self._replan(target)
 
         if self.goal is None:
+            self._nogoal += 1
+            if self._nogoal <= NOGOAL_DEBOUNCE:          # probably just between frontiers: keep rolling
+                return (*self._wheels(min(CREEP_SPEED, self._speed_cap(r)), 0.0), 'explore')
             cmd = self._scan()
             return (*cmd, 'explored' if self.explored else 'explore')
 
+        self._nogoal = 0
         self.scan_total, self.explored = 0.0, False
         if self._stuck(r):
             return (*self._wheels(0.0, self.recover_dir * 2.0), 'explore')
@@ -321,7 +342,9 @@ class Explorer:
         s = self.slam
         self.goal, self.path = plan(s, self.goal, self.blacklist, target, self.revisit_cost,
                                     FRONTIER_MIN_UNKNOWN - min(self.retries, MAX_RELAX), self.inspect,
-                                    UNKNOWN_WEIGHT if self.greedy else 0.0)
+                                    UNKNOWN_WEIGHT if self.greedy else 0.0, self._last_goal_xy)
+        if self.goal is not None:
+            self._last_goal_xy = s.center(self.goal)
 
     def _unreachable(self):
         """True when the current goal has not got closer for GOAL_PATIENCE steps (blocked, oscillating...)."""
@@ -402,7 +425,7 @@ class Explorer:
             err = wrap(math.atan2(dy, dx) - s.theta)
             v = 0.0 if abs(err) > 0.6 else APPROACH_SPEED * (1.0 - 0.5 * abs(err) / 0.6)
         w = max(-W_MAX, min(W_MAX, K_TURN * err))
-        v *= max(0.0, min(1.0, (r.front - STOP_MM) / (SLOW_MM - STOP_MM)))
+        v = min(v, max(0.0, (r.front - STOP_MM) / BRAKE_MM_PER_MS))   # front beam only, see docstring
         if r.left < 35:
             w -= 1.0
         if r.right < 35:
@@ -410,33 +433,79 @@ class Explorer:
         return self._wheels(v, w)
 
     # ---- path following -----------------------------------------------
+    @staticmethod
+    def _ahead_mm(r):
+        """Distance (mm) to the nearest thing inside the robot's swept path.
+
+        The front beam counts fully. A 45-degree beam only counts if what it hits lies within the
+        swept width (its lateral offset is under PATH_HALF_MM), and then by its forward component:
+        a corridor wall alongside us is not "ahead".
+        """
+        ahead = r.front
+        for d in (r.front_left, r.front_right):
+            if 20.0 + COS45 * d < PATH_HALF_MM:
+                ahead = min(ahead, COS45 * d)
+        return ahead
+
+    def _speed_cap(self, r):
+        """Fastest speed (m/s) from which we can still stop before what is ahead."""
+        return max(0.0, (self._ahead_mm(r) - STOP_MM) / BRAKE_MM_PER_MS)
+
+    def _segment_free(self, x0, y0, x1, y1):
+        """No mapped obstacle on the segment, nor within PURSUIT_HALF_WIDTH either side of it."""
+        s = self.slam
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            return True
+        nx, ny = -dy / length, dx / length
+        for k in range(int(length / GRID_RES) + 1):
+            t = min(1.0, k * GRID_RES / length)
+            for off in (-PURSUIT_HALF_WIDTH, 0.0, PURSUIT_HALF_WIDTH):
+                if s.is_occupied(s.cell(x0 + dx * t + nx * off, y0 + dy * t + ny * off)):
+                    return False
+        return True
+
+    def _pursuit_point(self, vmax):
+        """Farthest path waypoint within the (speed-scaled) lookahead that we can drive to in a straight line."""
+        s = self.slam
+        if not self.path:                             # arrived at the goal cell: keep creeping straight on
+            return s.x + 0.15 * math.cos(s.theta), s.y + 0.15 * math.sin(s.theta)
+        look = LOOKAHEAD + LOOKAHEAD_PER_MS * vmax
+        within = [s.center(c) for c in self.path if math.hypot(s.center(c)[0] - s.x, s.center(c)[1] - s.y) <= look]
+        for p in reversed(within):
+            if self._segment_free(s.x, s.y, p[0], p[1]):
+                return p
+        return s.center(self.path[0])
+
     def _follow(self, r):
         s = self.slam
-        if self.path:
-            tx, ty = s.center(self.path[-1])
-        else:                                         # arrived at the goal cell: keep creeping straight on
-            tx, ty = s.x + 0.15 * math.cos(s.theta), s.y + 0.15 * math.sin(s.theta)
-        for c in self.path:
-            px, py = s.center(c)
-            if math.hypot(px - s.x, py - s.y) >= LOOKAHEAD:
-                tx, ty = px, py
-                break
-        err = wrap(math.atan2(ty - s.y, tx - s.x) - s.theta)
-        w = max(-W_MAX, min(W_MAX, K_TURN * err))
         vmax = self.v_boost if self.target is not None and self.steps >= self.target_ignore else self.v_max
         if not self.path:
             vmax = min(vmax, CREEP_SPEED)
-        v = 0.0 if abs(err) > TURN_IN_PLACE else vmax * (1.0 - 0.6 * abs(err) / TURN_IN_PLACE)
+        tx, ty = self._pursuit_point(vmax)
+        err = wrap(math.atan2(ty - s.y, tx - s.x) - s.theta)
+        w = max(-W_MAX, min(W_MAX, K_TURN * err))
+        v = 0.0 if abs(err) > TURN_IN_PLACE else vmax * max(0.25, 1.0 - 0.5 * abs(err) / TURN_IN_PLACE)
 
-        front = min(r.front, 0.8 * r.front_left, 0.8 * r.front_right)
-        v *= max(0.0, min(1.0, (front - STOP_MM) / (SLOW_MM - STOP_MM)))
-        open_left = (r.left + r.front_left) >= (r.right + r.front_right)
-        if front < STOP_MM + 15 and abs(w) < 1.0:     # blocked ahead: turn towards open side
-            w = 1.5 if open_left else -1.5
-        if r.left < SIDE_MM:
-            w -= 1.0
-        if r.right < SIDE_MM:
-            w += 1.0
+        ahead = self._ahead_mm(r)
+        v = min(v, self._speed_cap(r))
+        safe = min(SIDE_MAX_MM, SIDE_BASE_MM + SIDE_PER_MS * v)      # wanted side clearance grows with speed
+        if r.left < safe:
+            w -= K_SIDE * (safe - r.left) / safe
+        if r.right < safe:
+            w += K_SIDE * (safe - r.right) / safe
+        for d, sign in ((r.front_left, -1.0), (r.front_right, 1.0)):  # obstacle at a front corner: steer away
+            lateral = 20.0 + COS45 * d
+            if lateral < PATH_HALF_MM:
+                w += sign * K_DIAG * (PATH_HALF_MM - lateral) / PATH_HALF_MM
+        if r.left < CENTRE_MAX_MM and r.right < CENTRE_MAX_MM:       # between two walls: stay in the middle
+            w += K_CENTRE * (r.left - r.right) / 1000.0
+        if ahead < STOP_MM:                                           # about to touch: stop and turn to the open side
+            v = 0.0
+            if abs(w) < 1.0:
+                w = 1.5 if (r.left + r.front_left) >= (r.right + r.front_right) else -1.5
+        w = max(-W_MAX, min(W_MAX, w))
         return self._wheels(v, w)
 
     @staticmethod
