@@ -121,7 +121,7 @@ class Viewer:
             c.create_line(*[v for p in s['path'] for v in (self.sx(p[0]), self.sy(p[1]))],
                           fill='#1f5fd6', width=2)
         for x, y, kind in s.get('flags', []):                         # marked tiles / sighted tiles / red end marker
-            col = {'blue': '#2050ff', 'green': '#10b010', 'red': '#d01010'}.get(kind.rstrip('?'), '#ff00ff')
+            col = {'blue': '#2050ff', 'green': '#10b010', 'red': '#d01010', 'start': '#d01010', 'entrance': '#d01010'}.get(kind.rstrip('?'), '#ff00ff')
             half = 0.125 * self.scale
             px, py = self.sx(x), self.sy(y)
             c.create_rectangle(px - half, py - half, px + half, py + half, outline=col, width=3,

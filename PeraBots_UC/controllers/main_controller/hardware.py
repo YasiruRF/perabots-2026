@@ -37,6 +37,8 @@ class Hardware:
         for m in (self.left_motor, self.right_motor):
             m.setPosition(float('inf'))
             m.setVelocity(0.0)
+        # never command more than the motors allow (Webots errors above maxVelocity)
+        self.max_speed = min(MAX_SPEED, self.left_motor.getMaxVelocity(), self.right_motor.getMaxVelocity())
 
         self.led_blue = get('led_blue')
         self.led_green = get('led_green')
@@ -85,8 +87,8 @@ class Hardware:
         )
 
     def drive(self, left, right):
-        """Wheel speeds in rad/s, clamped to +-MAX_SPEED."""
-        clamp = lambda v: max(-MAX_SPEED, min(MAX_SPEED, v))
+        """Wheel speeds in rad/s, clamped to +-max_speed (the motors' limit)."""
+        clamp = lambda v: max(-self.max_speed, min(self.max_speed, v))
         self.left_motor.setVelocity(clamp(left))
         self.right_motor.setVelocity(clamp(right))
 

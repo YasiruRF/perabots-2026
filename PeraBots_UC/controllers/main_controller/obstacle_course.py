@@ -36,6 +36,7 @@ class ObstacleCourse:
         s = self.explorer.slam
         red = perception.floor_color(r.floor_rgb) == 'red'
         self._red_seen = self._red_seen + 1 if red and math.hypot(s.x, s.y) > START_ZONE_CLEAR else 0
+        self.explorer.flags = [(0.0, 0.0, 'start')] + ([(self._red_goal[0], self._red_goal[1], 'red?')] if self._red_goal else [])
         self.explorer.info.update(floor=perception.floor_color(r.floor_rgb), dist_from_start='%.2f' % math.hypot(s.x, s.y),
                                   red_seen=self._red_seen)
         return left, right, self._red_seen >= 2

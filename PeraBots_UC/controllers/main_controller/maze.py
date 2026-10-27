@@ -111,7 +111,7 @@ class Maze:
                    for t in self._tiles)
 
     def _publish_flags(self):
-        flags = [(t[0], t[1], t[2]) for t in self._tiles] + [(t[0], t[1], t[2] + '?') for t in self._seen]
+        flags = [(0.0, 0.0, 'entrance')] + [(t[0], t[1], t[2]) for t in self._tiles] + [(t[0], t[1], t[2] + '?') for t in self._seen]
         if self._red:
             flags.append((self._red[0], self._red[1], 'red'))
         self.explorer.flags = flags
