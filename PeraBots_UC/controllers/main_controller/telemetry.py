@@ -12,6 +12,7 @@ commands). It runs as a separate process fed over a pipe, so a missing tkinter, 
 closed window can never stall or crash the controller.
 """
 
+import importlib.util
 import json
 import math
 import os
@@ -133,6 +134,9 @@ class _GuiLink:
         self._state, self._events, self._alive = None, [], False
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gui.py')
         if not sys.executable or not os.path.isfile(script):
+            return
+        if importlib.util.find_spec('tkinter') is None:    # e.g. the Webots snap's bundled Python
+            print(f'live status window off: no tkinter in {sys.executable} (console output only)', flush=True)
             return
         try:
             self._proc = subprocess.Popen([sys.executable, script], stdin=subprocess.PIPE,
