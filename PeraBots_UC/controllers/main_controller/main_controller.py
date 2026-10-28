@@ -40,22 +40,24 @@ while hw.step():
         if finished:
             state = 'SECTION2'
             log.enter_section2(t)
-        slam = section1.explorer.slam
+        explorer = section1.explorer
 
     elif state == 'SECTION2':
         left, right, finished = section2.step(r)
         hw.drive(left, right)
         for x, y, color in section2.tiles[len(log.tiles):]:     # tiles the floor sensor counted this step
             log.tile(t, color, x, y)
+        if section2.settling:
+            log.reach_end(t)                                    # red_tile = 3: rolled onto the end cell
         if finished:
             hw.stop()
             majority = section2.majority_color()
             hw.show_majority(majority)  # must happen within 3 s of arriving
-            log.finish(t, majority)
+            log.finish(t, majority, section2.end_offset)
             state = 'DONE'
-        slam = section2.explorer.slam
+        explorer = section2.explorer
 
     else:  # DONE: stay stopped with the LED on
         hw.stop()
 
-    log.update(t, r, (slam.x, slam.y))
+    log.update(t, r, explorer)

@@ -4,14 +4,21 @@ The explorer (navigator.py) maps with the distance beams and drives to the dead 
 the entrance first. The camera only spots coloured floor; the floor colour sensor decides:
   tile spotted         -> drive to it (a far one waits while closer unexplored paths remain)
   sensor on blue/green -> roll on to the tile centre, count it, carry on
-  red                  -> remembered; once everything is explored, drive onto it, centre and finish
+  red (end cell)       -> roll on, settle in the cell centre, finish (a camera-only red guess is driven to once
+                          everything is explored)
+
+Settling on the end cell (rulebook 4.2: whole body inside the 23.8 cm clear area, LED + stop within 3 s):
+square up to the maze grid (the maze walls run along the world axes), centre front-to-back on the front wall,
+then side-to-side on the side walls (turn 90 degrees and drive the offset). Each wall face is CELL_HALF from the
+cell centre (rulebook geometry). Every move heads towards the centre, and SETTLE_STEPS caps the whole thing.
 """
 
 import math
 
 import perception
 import vision
-from config import COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST, TILE_MIN_COLUMNS, V_CENTRE, V_END, V_MAZE
+from config import (AXLE_X, COLOR_SENSOR_X, START_ZONE_CLEAR, TILE_SIZE, TILE_MERGE_DIST, TILE_MIN_COLUMNS, V_CENTRE,
+                    V_END, V_MAZE)
 from navigator import Explorer
 from slam import wrap
 
@@ -22,6 +29,17 @@ NEAR_DIST = 0.30            # m, a spotted tile this close is visited at once; t
 CHASE_STEPS = 300           # steps spent going for one spotted tile before dropping it (the camera re-adds it if real)
 RED_RANGE, RED_MERGE = 0.5, 0.3   # m, camera red this close is accurate enough to remember; merge radius
 GIVE_UP_STEPS = 400         # steps spent going for spotted tiles after exploring is over
+
+END_DIST = TILE_SIZE / 2 + COLOR_SENSOR_X + AXLE_X   # sensor on the end-cell edge: roll this far to put the body centre mid-cell
+SETTLE_STEPS = 26           # control steps (1.7 s) at most for settling: LED and stop must follow arrival within 3 s
+CELL_HALF = 0.119           # m, cell centre to the inner face of its walls (25 cm pitch, 1.2 cm walls)
+WALL_MM = 200               # a beam reading below this is a wall of the end cell itself (the next cell's are > 340 mm)
+FRONT_X, SIDE_Y = 0.041, 0.026   # m, ds_front ahead of / ds_left, ds_right beside the body centre (TwoWheelRobot.proto)
+ALIGN_TOL = 0.05            # rad, squared up to the grid
+SETTLE_TOL = 0.004          # m, close enough to the centre
+SIDE_TOL = 0.012            # m, side offset worth a 90 degree turn to fix
+V_SETTLE = 0.05             # m/s
+W_SETTLE = 2.0              # rad/s, slowest reliable in-place spin
 
 
 class Maze:
@@ -37,7 +55,9 @@ class Maze:
         self._end_steps = 0
         self._chase = None          # spotted tile being driven to
         self._chase_steps = self._explored_steps = 0
-        self._mode = 'explore'      # explore | centre | to_end | done
+        self._mode = 'explore'      # explore | centre | to_end | settle | done
+        self._settle = None         # [phase, heading, steps, x0, y0, theta0, goal] while settling on the end cell
+        self.end_offset = None      # (front-back, side) m from the cell centre by the walls when stopped; None = no wall
         self._color, self._streak, self._lost, self._tile_color = None, 0, 0, None
         self._entry = (0.0, 0.0, 0.0)   # x, y, heading when the sensor first touched the tile
 
@@ -55,6 +75,8 @@ class Maze:
             self._maybe_centre(color)
         if self._mode == 'centre':
             left, right = self._roll(r, color, (left, right))
+        if self._mode == 'settle':
+            left, right = self._settle_step(r)
         return (0.0, 0.0, True) if self._mode == 'done' else (left, right, False)
 
     # ---- end cell ---------------------------------------------------------
@@ -153,10 +175,10 @@ class Maze:
         s = self.explorer.slam
         if self._streak < 2:
             return
-        if self._mode == 'to_end':
-            if color != 'red' or math.hypot(s.x, s.y) <= START_ZONE_CLEAR:
+        if color == 'red':                                  # the end cell (3rd red): finish as soon as it is reached
+            if math.hypot(s.x, s.y) <= START_ZONE_CLEAR:    # (the entrance tile is red too)
                 return
-        elif color not in ('blue', 'green') or self._counted(*self._sensor_point()):
+        elif self._mode == 'to_end' or color not in ('blue', 'green') or self._counted(*self._sensor_point()):
             return
         self._mode, self._lost, self._tile_color = 'centre', 0, color
         self._entry = (s.x, s.y, s.theta)
@@ -169,17 +191,62 @@ class Maze:
         self._lost = self._lost + 1 if color != self._tile_color else 0
         if self._lost >= LOST_STEPS:                        # grazed the tile edge: not on it
             self._mode = 'to_end' if red else 'explore'
+            self._end_steps = 0
             return explorer_cmd
         x0, y0, th0 = self._entry
-        if math.hypot(s.x - x0, s.y - y0) >= CENTRE_DIST or r.front < FRONT_STOP_MM:
+        if math.hypot(s.x - x0, s.y - y0) >= (END_DIST if red else CENTRE_DIST) or r.front < FRONT_STOP_MM:
             if red:
-                self._mode = 'done'
+                self._mode = 'settle'
+                self._settle = ['align', _grid_heading(r.yaw), 0, 0.0, 0.0, 0.0, 0.0]
                 return 0.0, 0.0
             self._count_tile()
             self._mode, self._chase = 'explore', None
             ex.goal, ex.path, ex.target = None, [], None
             return 0.0, 0.0
         return ex._aim(r, wrap(th0 - s.theta), V_END if red else V_CENTRE, cap=False)
+
+    # ---- settling in the end cell -----------------------------------------
+    def _settle_step(self, r):
+        st, ex, s = self._settle, self.explorer, self.explorer.slam
+        st[2] += 1
+        phase, heading = st[0], st[1]
+        if st[2] > SETTLE_STEPS:
+            return self._stop_settled(r)
+        if phase in ('align', 'turn'):
+            err = wrap(heading - r.yaw)
+            if abs(err) > ALIGN_TOL:
+                return ex._wheels(0.0, math.copysign(max(W_SETTLE, min(3.0, 4.0 * abs(err))), err))
+            if phase == 'align':                     # square: centre front-to-back (front wall, else trust the roll)
+                st[0], st[6] = 'along', 0.0
+            else:                                    # turned to face the side offset: drive it off
+                st[0] = 'across'
+            st[3:6] = [s.x, s.y, s.theta]
+            phase = st[0]
+        rem = self._remaining(r, st)
+        if abs(rem) < SETTLE_TOL:
+            if phase == 'along':
+                side = _side_offset(r)
+                if side is not None and abs(side) > SIDE_TOL:
+                    st[0], st[1], st[6] = 'turn', wrap(heading + math.copysign(math.pi / 2, side)), abs(side)
+                    return 0.0, 0.0
+            return self._stop_settled(r)
+        err = wrap(heading - r.yaw)
+        v = math.copysign(min(V_SETTLE, max(0.02, 2.0 * abs(rem))), rem)
+        return ex._wheels(v, 2.0 * err)
+
+    def _remaining(self, r, st):
+        """m still to drive forward (negative = back): from the front wall if the cell has one, else by odometry."""
+        if r.front < WALL_MM:
+            return r.front / 1000.0 + FRONT_X - CELL_HALF
+        s = self.explorer.slam
+        x0, y0, th0, goal = st[3:7]
+        return goal - ((s.x - x0) * math.cos(th0) + (s.y - y0) * math.sin(th0))
+
+    def _stop_settled(self, r):
+        along = r.front / 1000.0 + FRONT_X - CELL_HALF if r.front < WALL_MM else None
+        self.end_offset = (along, _side_offset(r))
+        self._mode = 'done'
+        return 0.0, 0.0
 
     def _count_tile(self):
         s = self.explorer.slam
@@ -194,6 +261,10 @@ class Maze:
             self.green_tiles += 1
 
     @property
+    def settling(self):
+        return self._mode == 'settle'
+
+    @property
     def tiles(self):
         """[x, y, colour] of every counted tile, in counting order."""
         return self._tiles
@@ -201,3 +272,21 @@ class Maze:
     def majority_color(self):
         """'blue' or 'green' (a tie, or no tiles, gives 'green')."""
         return 'blue' if self.blue_tiles > self.green_tiles else 'green'
+
+
+def _grid_heading(yaw):
+    """Nearest maze-axis heading (the maze walls run along the world axes)."""
+    return wrap(round(yaw / (math.pi / 2)) * (math.pi / 2))
+
+
+def _side_offset(r):
+    """m to move left (+) / right (-) to reach the cell centre line, from the side walls; None if no side wall."""
+    left = r.left / 1000.0 + SIDE_Y if r.left < WALL_MM else None
+    right = r.right / 1000.0 + SIDE_Y if r.right < WALL_MM else None
+    if left is not None and right is not None:
+        return (left - right) / 2
+    if left is not None:
+        return left - CELL_HALF
+    if right is not None:
+        return CELL_HALF - right
+    return None

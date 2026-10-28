@@ -9,6 +9,7 @@ MAX_SPEED = 10.0        # rad/s, motor maxVelocity (Webots default; the drivetra
 # Robot geometry (from TwoWheelRobot.proto - locked by the rulebook)
 WHEEL_RADIUS = 0.02     # m
 AXLE_LENGTH = 0.064     # m, distance between the two wheels
+AXLE_X = 0.015          # m, wheel axle ahead of the body centre (team wheel shift in TwoWheelRobot.proto)
 
 # Sensor ranges (see lookupTable values in TwoWheelRobot.proto)
 DS_MAX = 500            # all ds_* sensors read 0-500 mm, 500 = nothing in range
