@@ -72,6 +72,10 @@ class Hardware:
         """Advance the simulation one control step. Returns False when Webots quits."""
         return self.robot.step(TIME_STEP) != -1
 
+    def time(self):
+        """Simulation time in s."""
+        return self.robot.getTime()
+
     def read(self):
         cs = self.color_sensor
         img = cs.getImage()

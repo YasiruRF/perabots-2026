@@ -49,3 +49,7 @@ CAM_HEIGHT = 0.05       # m above the floor
 # --- Section 2 tile handling ---
 V_CENTRE = 0.06          # m/s, creep speed while centring on a tile
 V_END = 0.10             # m/s, creep speed while centring on the red end cell
+
+# --- Run telemetry (telemetry.py) ---
+PRINT_PERIOD = 1.0       # s of simulation time between status lines in the Webots console
+GUI_ENABLED = True       # open the live status window (gui.py, display only); False = console only

@@ -193,6 +193,11 @@ class Maze:
         else:
             self.green_tiles += 1
 
+    @property
+    def tiles(self):
+        """[x, y, colour] of every counted tile, in counting order."""
+        return self._tiles
+
     def majority_color(self):
         """'blue' or 'green' (a tie, or no tiles, gives 'green')."""
         return 'blue' if self.blue_tiles > self.green_tiles else 'green'

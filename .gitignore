@@ -3,3 +3,4 @@ __pycache__/
 # Webots per-user view/cache files
 .*.wbproj
 .*.jpg
+*_Submission.zip

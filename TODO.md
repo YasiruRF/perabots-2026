@@ -5,11 +5,14 @@
 - [ ] Section 2 times vary a lot (90–235 s); tune `AWAY` / `visit_radius` / retries in `maze.py` and `navigator.py` with more seeds.
 
 ## Before submitting
-- [ ] `diff PeraBots_UC/protos/TwoWheelRobot.proto` against the official one: only extensionSlot, bodyColor and the wheel x-shift may differ.
+- [x] `diff` Arena.proto / Obstacles.proto against the official ones: identical.
+- [x] `diff PeraBots_UC/protos/TwoWheelRobot.proto` against the official one: only extensionSlot and the wheel x-shift differ.
+- [x] Forbidden-device grep on the controller: clean. Imports: stdlib + `controller` only (tkinter optional, guarded).
+- [x] `main_controller.py` docstring no longer mentions `debug_view.py`.
+- [ ] Run once in Webots: check the console status lines and the live status window (`config.GUI_ENABLED`).
 - [ ] Run once with the official `Arena.wbt` extensionSlot (sensors still load).
 - [ ] Run from a clean copy (no `__pycache__`), start at Section 1 and at the Section 2 entrance.
-- [ ] Update `CLAUDE.md` (it still mentions `debug_view.py`, now removed).
-- [ ] Zip as `TeamName_Submission.zip` with the full project folder.
+- [ ] `./make_submission.sh <TeamName>` -> `<TeamName>_Submission.zip`; submit via the link from the WhatsApp channel.
 
 ## Nice to have
 - [ ] Section 1 speed (currently ~33–43 s to reach the maze).
